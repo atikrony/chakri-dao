@@ -1,0 +1,55 @@
+# Job Finder settings. Lines starting with # are comments.
+
+[cv]
+# Folder the CV is read from: the newest .pdf / .docx / .txt file in it is used.
+folder = "cv"
+# Or give one exact file, e.g.  file = "C:/Users/me/Documents/My CV.pdf"
+file = ""
+
+[search]
+# Job titles are read from your CV automatically. Add more you want searched, e.g. ["QA Engineer", "Data Analyst"]
+extra_titles = ["QA Automation Engineer", "QA Tester", "Test Analyst"]
+# Titles found in your CV that you do NOT want, e.g. ["Teacher"]
+# (developer roles are guessed from the Programming line of the CV; remove them from this list to include them)
+exclude_titles = ["Software Engineer", "Web Developer", "Mobile App Developer"]
+# Extra skills/keywords to count when scoring how well a job fits you.
+extra_keywords = []
+# Skip jobs whose title contains any of these words, e.g. ["Senior", "Lead", "Principal", "Director", "Head"]
+exclude_title_words = []
+# How many titles to search for on each site (more = broader but slower).
+max_titles = 7
+# Minimum match score (0-100). A matching job title gives 52-65 points; matching skills add up to 35.
+# 40 = the job title must match. Set 30 to also list jobs that only match on skills.
+min_score = 40
+
+[freshness]
+# Ignore jobs posted more than this many days ago.
+max_age_days = 30
+# Open every job post page to make sure it is still live (recommended).
+check_live = true
+
+[location]
+# Remote jobs the employer says are for other countries only (e.g. "US only", "Europe"):
+#   true  = list them anyway, tagged with the stated limit – you decide whether to apply
+#   false = only remote jobs open to Bangladesh / worldwide
+remote_anywhere = true
+# Remote jobs that don't say which countries they accept:
+#   true  = list them with a "verify region" tag     false = leave them out
+include_unclear_region = true
+# On-site / hybrid jobs are always limited to Bangladesh.
+
+[sources]
+himalayas = true
+remotive = true
+remoteok = true
+jobicy = true
+weworkremotely = true
+workingnomads = true
+jsearch = true     # runs only when jsearch_api_key is set in keys.toml
+reliefweb = true   # runs only when reliefweb_appname is set in keys.toml
+
+[jsearch]
+# Protects the free RapidAPI quota: stops calling JSearch after this many requests in a calendar month.
+monthly_limit = 200
+# Requests per run (each = one search, ~10 jobs). 8 per run ≈ 25 runs a month on the free plan.
+max_requests_per_run = 8
