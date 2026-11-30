@@ -56,6 +56,31 @@ class UpstashStore:
             self._cmd("EXPIRE", key, int(ttl))
         return n
 
+    def expire(self, key: str, ttl: int) -> None:
+        self._cmd("EXPIRE", key, int(ttl))
+
+    def mget(self, *keys: str) -> list:
+        return list(self._cmd("MGET", *keys)) if keys else []
+
+    def sadd(self, key: str, *members: str) -> None:
+        if members:
+            self._cmd("SADD", key, *members)
+
+    def srem(self, key: str, *members: str) -> None:
+        if members:
+            self._cmd("SREM", key, *members)
+
+    def smembers(self, key: str) -> list[str]:
+        return list(self._cmd("SMEMBERS", key) or [])
+
+    def scan_keys(self, pattern: str, limit: int = 100_000) -> list[str]:
+        out, cursor = [], "0"
+        while True:
+            cursor, keys = self._cmd("SCAN", cursor, "MATCH", pattern, "COUNT", 1000)
+            out += keys
+            if str(cursor) == "0" or len(out) >= limit:
+                return out[:limit]
+
 
 class FileStore:
     """Single-process store for local development only."""
@@ -104,6 +129,43 @@ class FileStore:
             d[key] = [str(n), v[1] if v else time.time() + ttl]
             self._save(d)
             return n
+
+    def expire(self, key, ttl):
+        with self.lock:
+            d = self._load()
+            if key in d:
+                d[key][1] = time.time() + ttl
+                self._save(d)
+
+    def mget(self, *keys):
+        with self.lock:
+            d = self._load()
+            return [d[k][0] if k in d else None for k in keys]
+
+    # sets are stored as a JSON list of strings
+    def sadd(self, key, *members):
+        with self.lock:
+            d = self._load()
+            cur = json.loads(d[key][0]) if key in d else []
+            d[key] = [json.dumps(sorted(set(cur) | set(members))), d[key][1] if key in d else 0]
+            self._save(d)
+
+    def srem(self, key, *members):
+        with self.lock:
+            d = self._load()
+            if key in d:
+                d[key][0] = json.dumps(sorted(set(json.loads(d[key][0])) - set(members)))
+                self._save(d)
+
+    def smembers(self, key):
+        with self.lock:
+            v = self._load().get(key)
+            return json.loads(v[0]) if v else []
+
+    def scan_keys(self, pattern, limit=100_000):
+        import fnmatch
+        with self.lock:
+            return [k for k in self._load() if fnmatch.fnmatchcase(k, pattern)][:limit]
 
 
 _store = None

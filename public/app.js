@@ -125,6 +125,8 @@ async function render(isNew) {
   else if (/^\/jobs\/[a-f0-9]{12}$/.test(path)) page = () => pageJob(path.slice(6));
   else if (path === "/cv") page = pageCv;
   else if (path === "/preferences") page = pagePrefs;
+  else if (path === "/admin" && me.is_admin) page = pageAdmin;
+  else if (/^\/admin\/[a-f0-9]{32}$/.test(path) && me.is_admin) page = () => pageAdminUser(path.slice(7));
   else page = pageNotFound;
   view.textContent = "";
   try { await page(seq); } catch (e) { if (e.status !== 401 && seq === renderSeq) { view.textContent = ""; view.append(msgBox(e.message)); } }
@@ -140,9 +142,11 @@ const stale = seq => seq !== renderSeq;
 function updateHeader(path) {
   const inApp = !!me;
   $("nav").hidden = $("user").hidden = !inApp;
+  $("nav-admin").hidden = !(inApp && me.is_admin);  // cosmetic only: the server checks every admin request
   document.querySelector(".brand").setAttribute("href", inApp ? "/jobs" : "/");
   for (const a of $("nav").querySelectorAll("a")) {
-    const on = path === a.getAttribute("href") || (a.getAttribute("href") === "/jobs" && path.startsWith("/jobs/"));
+    const href = a.getAttribute("href");
+    const on = path === href || ((href === "/jobs" || href === "/admin") && path.startsWith(href + "/"));
     on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   }
   if (inApp) {
@@ -150,8 +154,8 @@ function updateHeader(path) {
     const pic = safeUrl(me.user.picture);
     $("avatar").hidden = !pic; if (pic) $("avatar").src = pic;
   }
-  const titles = { "/": "Sign in", "/jobs": "Jobs for you", "/cv": "My CV", "/preferences": "Preferences" };
-  document.title = (titles[path] || (path.startsWith("/jobs/") ? "Job details" : "Chakri Dao")) + " · Chakri Dao";
+  const titles = { "/": "Sign in", "/jobs": "Jobs for you", "/cv": "My CV", "/preferences": "Preferences", "/admin": "Users" };
+  document.title = (titles[path] || (path.startsWith("/jobs/") ? "Job details" : path.startsWith("/admin/") ? "User" : "Chakri Dao")) + " · Chakri Dao";
 }
 
 function showFatal(text) {
@@ -185,7 +189,7 @@ async function pageWelcome(seq) {
       h("h1", { text: "Upload your CV once. Get live jobs that match it." }),
       h("p", { text: "Remote jobs from around the world and office jobs in Bangladesh, ranked by how well they fit your CV. Expired posts are removed automatically." })),
     signin, err,
-    h("p", { class: "small muted", style: "text-align:center" }, "Your CV and job lists are private to your account and stored encrypted. We never apply or email anyone on your behalf."),
+    h("p", { class: "small muted", style: "text-align:center" }, "Your CV and job lists are stored encrypted and are visible only to you and the site administrator. We never apply or email anyone on your behalf."),
     h("div", { class: "steps3" },
       h("div", { class: "card" }, h("b", { text: "1" }), h("div", { text: "Sign in with your Google account" })),
       h("div", { class: "card" }, h("b", { text: "2" }), h("div", { text: "Upload your CV – update it any time" })),
@@ -193,7 +197,7 @@ async function pageWelcome(seq) {
   );
 
   const done = d => {
-    me = { user: d.user, has_cv: d.has_cv };
+    me = { user: d.user, has_cv: d.has_cv, is_admin: !!d.is_admin };
     go(d.has_cv ? "/jobs" : "/cv", { replace: true });  // replace: Back won't return to the sign-in page
   };
   const fail = e => { err.textContent = ""; err.append(msgBox(e.message)); };
@@ -404,7 +408,7 @@ async function pagePrefs(seq) {
     h("div", { class: "row", style: "margin-top:20px" }, h("button", { class: "btn", type: "submit" }, "Save preferences")));
 
   const danger = h("div", { class: "card" }, h("h2", { text: "Your account" }),
-    h("p", { class: "small muted" }, "Signed in as ", h("b", { text: me.user.email }), ". Only you can see your CV, preferences and job lists."),
+    h("p", { class: "small muted" }, "Signed in as ", h("b", { text: me.user.email }), ". Your CV, preferences and job lists are visible only to you and the site administrator."),
     h("button", { class: "btn danger", type: "button", onclick: async () => {
       if (!confirm("Delete your account? Your CV and every saved CV version, your preferences and job lists will be permanently deleted. This cannot be undone.")) return;
       try { await api("account", { method: "DELETE" }); } catch (x) { return toast(x.message); }
@@ -600,6 +604,68 @@ async function pageJob(id) {
       ? msgBox("Check the description for location rules before applying – the employer may prefer candidates from certain countries.", "warn") : "",
   ), h("div", { class: "card" }, h("h2", { text: "Job description" }),
     h("div", { class: "desc", text: j.description || "No description provided by the source – open the job post." })));
+}
+
+// ------------------------------------------------------------------ page: admin (owner only; the server enforces it)
+async function pageAdmin(seq) {
+  const d = await api("admin-users");
+  if (stale(seq)) return;
+  const users = d.users || [];
+  const withCv = users.filter(u => u.cv).length;
+  const q = h("input", { type: "search", placeholder: "Search by email, name or CV file", "aria-label": "Search users" });
+  const body = h("tbody");
+  const cvLink = (u, v, label) => h("a", { href: `/api/admin-cvfile?uid=${u.uid}${v ? "&v=" + v : ""}`, download: "" }, label);
+  const fill = () => {
+    const s = q.value.trim().toLowerCase();
+    body.textContent = "";
+    const list = users.filter(u => !s || [u.email, u.name, u.cv && u.cv.filename].some(x => x && x.toLowerCase().includes(s)));
+    for (const u of list) body.append(h("tr", null,
+      h("td", null, h("a", { href: "/admin/" + u.uid, "data-link": true }, h("b", { text: u.email })), h("div", { class: "small muted", text: u.name })),
+      h("td", { text: fmtDate(u.created_at) }),
+      h("td", { text: u.last_login ? ago(u.last_login) : "" }),
+      h("td", null, u.cv ? [cvLink(u, null, u.cv.filename), h("div", { class: "small muted", text: `v${u.cv.version} · ${kb(u.cv.size)} · ${fmtDate(u.cv.uploaded_at)}` })] : h("span", { class: "muted", text: "—" })),
+      h("td", { text: String(u.versions) }),
+      h("td", { text: u.last_search ? `${u.last_search.matches} jobs · ${ago(u.last_search.ran_at)}` : "—" })));
+    if (!list.length) body.append(h("tr", null, h("td", { colspan: "6", class: "muted", text: "No users match." })));
+  };
+  q.addEventListener("input", fill);
+  fill();
+  view.append(
+    h("h1", { text: "Users" }),
+    h("p", { class: "muted", text: `${users.length} account${users.length === 1 ? "" : "s"} · ${withCv} with a CV. Only you can open this page; every view and download is logged.` }),
+    h("div", { class: "card" }, q, h("div", { class: "tablewrap" },
+      h("table", { class: "users" },
+        h("thead", null, h("tr", null, ...["User", "Joined", "Last login", "Current CV", "Versions", "Last search"].map(t => h("th", { text: t })))),
+        body))),
+    h("details", { class: "card" }, h("summary", null, "Admin activity log (latest 50)"),
+      h("table", { class: "mini" }, h("tbody", null, (d.audit || []).map(a =>
+        h("tr", null, h("td", { text: `${fmtDate(a.at)} ${new Date(a.at).toLocaleTimeString()}` }), h("td", { text: a.action + (a.target ? " · " + a.target : "") })))))));
+}
+
+async function pageAdminUser(uid) {
+  const d = await api("admin-user?uid=" + uid);
+  const a = d.account, p = d.prefs;
+  const fact = (k, v) => v ? h("div", null, h("span", { text: k }), v) : "";
+  const list = xs => xs && xs.length ? xs.join(", ") : "—";
+  view.append(
+    backBtn("All users", "/admin"),
+    h("h1", { text: a.email }),
+    h("div", { class: "facts" }, fact("Name", a.name), fact("Joined", fmtDate(a.created_at)), fact("Last login", a.last_login ? ago(a.last_login) : ""),
+      fact("Last search", d.last_search ? `${d.last_search.matches} jobs · ${fmtDate(d.last_search.ran_at)}` : "never")),
+    h("div", { class: "card" }, h("h2", { text: `CV versions (${d.versions.length})` }),
+      d.versions.length ? h("ul", { class: "versions" }, d.versions.map(v => h("li", null,
+        h("div", { class: "t" }, h("b", { text: v.filename }), v.current ? h("span", { class: "tag t-live", text: "In use" }) : "",
+          h("div", { class: "small muted", text: `Version ${v.version} · uploaded ${fmtDate(v.uploaded_at)} · ${kb(v.size)}` })),
+        h("a", { class: "btn small ghost", href: `/api/admin-cvfile?uid=${d.uid}&v=${v.version}`, download: v.filename }, "Download"))))
+        : h("p", { class: "muted", text: "No CV uploaded." })),
+    h("div", { class: "card" }, h("h2", { text: "Preferences" }),
+      h("table", { class: "mini" }, h("tbody", null,
+        [["Extra titles", list(p.extra_titles)], ["Removed titles", list(p.exclude_titles)], ["Extra skills", list(p.extra_skills)],
+         ["Removed skills", list(p.exclude_skills)], ["Skip title words", list(p.exclude_title_words)],
+         ["Max job age", p.max_age_days + " days"], ["Min score", String(p.min_score)],
+         ["Own JSearch key", p.has_jsearch_key ? "saved (hidden)" : "no"],
+         ["Titles searched last time", list(d.last_search && d.last_search.titles)]]
+          .map(([k, v]) => h("tr", null, h("td", { text: k }), h("td", { text: v })))))));
 }
 
 function pageNotFound() {

@@ -309,7 +309,10 @@ def post_auth(req: Request) -> Response:
     if action == "logout":
         token = middleware.session_token(req)
         if token:
+            sess = middleware.load_session(req)
             get_store().delete("sess:" + security.token_hash(token))
+            if sess:
+                get_store().srem(_key(sess["uid"], "sessions"), security.token_hash(token))
         return Response(payload={"ok": True}, headers=[middleware.session_cookie(req, "", 0)])
     if action not in ("login", "dev"):
         raise ApiError(400, "Invalid request.")
@@ -321,7 +324,9 @@ def post_auth(req: Request) -> Response:
         if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email):
             raise ApiError(400, "Enter an email address.")
         info = {"sub": "dev:" + email, "email": email, "name": email.split("@")[0], "picture": ""}
+        provider = "dev"
     else:
+        provider = "google"
         credential = str(body.get("credential") or "")
         if not credential or len(credential) > 5000:
             raise ApiError(400, "Invalid request.")
@@ -336,11 +341,17 @@ def post_auth(req: Request) -> Response:
     account.update({"email": info.get("email", ""), "name": info.get("name", ""),
                     "picture": info.get("picture", ""), "last_login": now_iso()})
     save(uid, "account", account)
+    admin.index_user(uid)
     token = security.new_token()
     sess = {"uid": uid, "email": account["email"], "name": account["name"], "picture": account["picture"],
-            "created": now_iso()}
-    get_store().set("sess:" + security.token_hash(token), security.encrypt_json(sess), middleware.SESSION_TTL)
-    return Response(payload={"user": public_user(sess), "has_cv": bool(_current_cv(uid))},
+            "created": now_iso(), "provider": provider}
+    thash = security.token_hash(token)
+    get_store().set("sess:" + thash, security.encrypt_json(sess), middleware.SESSION_TTL)
+    # remember this user's sessions so deleting the account can end them on every device
+    get_store().sadd(_key(uid, "sessions"), thash)
+    get_store().expire(_key(uid, "sessions"), middleware.SESSION_TTL + 60)
+    return Response(payload={"user": public_user(sess), "has_cv": bool(_current_cv(uid)),
+                             "is_admin": admin.is_admin(sess)},
                     headers=[middleware.session_cookie(req, token, middleware.SESSION_TTL)])
 
 
@@ -349,7 +360,7 @@ def get_me(req: Request) -> Response:
     if not sess:
         return Response(payload={"user": None})  # not signed in (a normal answer, not an error)
     meta = _current_cv(sess["uid"])
-    return Response(payload={"user": public_user(sess), "has_cv": bool(meta),
+    return Response(payload={"user": public_user(sess), "has_cv": bool(meta), "is_admin": admin.is_admin(sess),
                              "cv": {k: meta[k] for k in ("filename", "uploaded_at")} if meta else None})
 
 
@@ -578,12 +589,15 @@ def delete_account(req: Request) -> Response:
     """Permanent, user-requested deletion: account, preferences, job lists and every CV version."""
     uid = uid_of(req)
     versions = load(uid, "cvversions", [])
-    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen")]
+    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen", "sessions")]
     keys += [_key(uid, f"cvv:{v['version']}") for v in versions]
-    get_store().delete(*keys)
+    # end every session of this account (other devices too), not only this browser's
+    keys += ["sess:" + h for h in get_store().smembers(_key(uid, "sessions"))]
     token = middleware.session_token(req)
     if token:
-        get_store().delete("sess:" + security.token_hash(token))
+        keys.append("sess:" + security.token_hash(token))
+    get_store().delete(*keys)
+    admin.unindex_user(uid)
     return Response(payload={"ok": True}, headers=[middleware.session_cookie(req, "", 0)])
 
 
@@ -598,6 +612,8 @@ ROUTES = {
     ("check", "POST"): post_check,
     ("account", "DELETE"): delete_account,
 }
+from . import admin  # noqa: E402  (imported here: admin.py uses the helpers defined above)
+ROUTES.update(admin.ADMIN_ROUTES)
 ROUTE_NAMES = {r for r, _ in ROUTES}
 
 
@@ -619,6 +635,10 @@ def dispatch(route: str, req: Request) -> Response:
 
 def handle_raw(route: str, method: str, path: str, headers, body: bytes, client_ip: str) -> Response:
     h = {k.lower(): v for k, v in headers.items()}
-    fwd = h.get("x-forwarded-for", "")
-    ip = fwd.split(",")[0].strip() or h.get("x-real-ip", "") or client_ip
+    # Vercel's edge sets these headers itself (a client can't spoof them there); anywhere else they are
+    # client-controlled, so the socket address is used instead (rate limits must not be bypassable)
+    if os.environ.get("VERCEL"):
+        ip = h.get("x-real-ip", "") or h.get("x-forwarded-for", "").split(",")[0].strip() or client_ip
+    else:
+        ip = client_ip
     return dispatch(route, Request(method=method, path=path, headers=h, body=body, ip=ip))

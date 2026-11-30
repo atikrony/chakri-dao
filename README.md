@@ -29,6 +29,18 @@ Every API request first passes through the security middleware (`chakridao/middl
 - **No leaks:** errors never show stack traces. Logs carry only a request id, the route, the status, the time and a hashed IP (no emails or tokens).
 - **Encryption at rest:** CVs, preferences, job lists and sessions are encrypted (Fernet/AES) with a key derived from `APP_SECRET`.
 - **Safe page checks:** the live check only opens job posts from the user's own list.
+- **Account deletion ends every session:** sessions are indexed per user, so "Delete my account" signs out all devices.
+
+## Admin area (owner only)
+
+`/admin` shows a table of every user (email, name, joined, last login, current CV, number of CV versions, last search) and a page per user where each CV version can be downloaded. Code: `chakridao/admin.py`.
+
+- **Only `atiqrony.aiub@gmail.com`** (the `ADMIN_EMAILS` set in `admin.py`) can open it, and only after a **verified Google sign-in**. The local dev sign-in counts only on a local dev server.
+- The check runs **on the server for every admin request**. Hiding the link in the menu is only cosmetic. Everyone else gets a plain `404`.
+- The admin session must be **less than 12 hours old**, otherwise log out and sign in again.
+- Every list, view and download is written to an **encrypted audit log** (shown at the bottom of `/admin`).
+- The admin never sees a user's own JSearch API key.
+- Users are listed from the `users:index` set. Accounts created before it existed are added automatically the first time `/admin` opens.
 
 ## CV backups
 

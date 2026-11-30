@@ -131,3 +131,10 @@ footer.foot{color:var(--mute);font-size:12.5px;border-top:1px solid var(--line);
 .versions .t{min-width:0;flex:1 1 240px;overflow-wrap:anywhere}
 .versions .tag{margin-left:8px}
 .brand{padding:4px 0}
+
+/* admin */
+.tablewrap{overflow-x:auto;margin-top:12px}
+table.users{border-collapse:collapse;width:100%;font-size:13.5px;min-width:640px}
+table.users th{text-align:left;font-size:12px;color:var(--mute);text-transform:uppercase;letter-spacing:.04em;padding:6px 10px 6px 0;border-bottom:1px solid var(--line)}
+table.users td{padding:10px 10px 10px 0;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+table.users a{text-decoration:none}
