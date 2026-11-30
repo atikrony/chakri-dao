@@ -1,0 +1,10 @@
+# Copy this file to keys.toml (command-line version only) and fill in your keys.
+# keys.toml is git-ignored – never commit real keys.
+# For the web version on Vercel, set environment variables instead (see README.md).
+
+# RapidAPI key with a (free) subscription to "JSearch" – adds LinkedIn, Indeed, Glassdoor,
+# bdjobs and company career pages via Google for Jobs.
+jsearch_api_key = ""
+
+# ReliefWeb approved appname – adds UN / NGO / development-sector jobs.
+reliefweb_appname = ""

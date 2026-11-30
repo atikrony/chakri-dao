@@ -10,11 +10,15 @@ import json
 import re
 import time
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 from .models import Job
-from .util import get, html_to_text, parse_dt, post, safe_url
+from .util import cached, get, html_to_text, parse_dt, post, safe_url
+
+FEED_TTL = 3 * 3600   # shared public feeds: re-fetch at most every 3 hours per server
+SEARCH_TTL = 3600     # per-query searches
 
 
 def _salary(lo, hi, cur="", period="") -> str:
@@ -34,46 +38,66 @@ def _salary(lo, hi, cur="", period="") -> str:
 # ------------------------------------------------------------------ Himalayas
 def himalayas(profile, cfg) -> list[Job]:
     """Remote jobs. First the ones the API says are open to Bangladesh; with remote_anywhere also all others."""
-    jobs = []
     anywhere = bool(cfg.get("location", {}).get("remote_anywhere", False))
-    searches = [(t, {"country": "Bangladesh"}) for t in profile.search_titles]
+    searches = [(t, (("country", "Bangladesh"),)) for t in profile.search_titles]
     if anywhere:
-        searches += [(t, {}) for t in profile.search_titles]
-    for title, extra in searches:
+        searches += [(t, ()) for t in profile.search_titles]
+
+    def fetch(title: str, extra: tuple) -> list[dict]:
+        items_all = []
         for page in (1, 2):
-            r = get("https://himalayas.app/jobs/api/search", params={"q": title, "page": page, **extra})
-            if r.status_code != 200:
+            params = {"q": title, "page": page, **dict(extra)}
+            data = cached(f"himalayas|{title.lower()}|{extra}|{page}", SEARCH_TTL,
+                          lambda: _json_or_none(get("https://himalayas.app/jobs/api/search", params=params)))
+            if not data:
                 break
-            items = r.json().get("jobs") or []
-            for j in items:
-                regions = j.get("locationRestrictions") or []
-                has_bd = "bangladesh" in [x.lower() for x in regions]
-                loc = ("Worldwide" if not regions else
-                       ", ".join(regions) if len(regions) <= 6 else
-                       f"{len(regions)} countries {'incl.' if has_bd else 'but not'} Bangladesh")
-                jobs.append(Job(
-                    source="Himalayas", title=j.get("title", ""), company=j.get("companyName", ""),
-                    post_url=safe_url(j.get("guid")), apply_url=safe_url(j.get("applicationLink")),
-                    location=loc, regions=regions, timezones=j.get("timezoneRestrictions") or [], remote=True,
-                    posted_at=parse_dt(j.get("pubDate")), expires_at=parse_dt(j.get("expiryDate")),
-                    description=html_to_text(j.get("description") or j.get("excerpt")),
-                    salary=_salary(j.get("minSalary"), j.get("maxSalary"), j.get("currency"), j.get("salaryPeriod")),
-                    job_type=j.get("employmentType") or "",
-                ))
+            items = data.get("jobs") or []
+            items_all += items
             if len(items) < 20:
                 break
-            time.sleep(1)
-        time.sleep(1)
+            time.sleep(0.5)
+        return items_all
+
+    with ThreadPoolExecutor(max_workers=3) as ex:
+        batches = list(ex.map(lambda a: fetch(*a), searches))
+    jobs = []
+    for items in batches:
+        for j in items:
+            regions = j.get("locationRestrictions") or []
+            has_bd = "bangladesh" in [x.lower() for x in regions]
+            loc = ("Worldwide" if not regions else
+                   ", ".join(regions) if len(regions) <= 6 else
+                   f"{len(regions)} countries {'incl.' if has_bd else 'but not'} Bangladesh")
+            jobs.append(Job(
+                source="Himalayas", title=j.get("title", ""), company=j.get("companyName", ""),
+                post_url=safe_url(j.get("guid")), apply_url=safe_url(j.get("applicationLink")),
+                location=loc, regions=regions, timezones=j.get("timezoneRestrictions") or [], remote=True,
+                posted_at=parse_dt(j.get("pubDate")), expires_at=parse_dt(j.get("expiryDate")),
+                description=html_to_text(j.get("description") or j.get("excerpt")),
+                salary=_salary(j.get("minSalary"), j.get("maxSalary"), j.get("currency"), j.get("salaryPeriod")),
+                job_type=j.get("employmentType") or "",
+            ))
     return jobs
+
+
+def _json_or_none(r):
+    return r.json() if r.status_code == 200 else None
+
+
+def _feed_json(name: str, url: str, **kw):
+    """Fetch a public feed that is identical for every user, cached for FEED_TTL."""
+    def load():
+        r = get(url, **kw)
+        r.raise_for_status()
+        return r.json()
+    return cached(f"feed|{name}", FEED_TTL, load)
 
 
 # ------------------------------------------------------------------ Remotive
 def remotive(profile, cfg) -> list[Job]:
     """One call per run (Remotive asks for max ~4 calls/day)."""
-    r = get("https://remotive.com/api/remote-jobs")
-    r.raise_for_status()
     jobs = []
-    for j in r.json().get("jobs", []):
+    for j in _feed_json("remotive", "https://remotive.com/api/remote-jobs").get("jobs", []):
         jobs.append(Job(
             source="Remotive", title=j.get("title", ""), company=(j.get("company_name") or "").strip(),
             post_url=safe_url(j.get("url")), location=j.get("candidate_required_location") or "", remote=True,
@@ -85,10 +109,8 @@ def remotive(profile, cfg) -> list[Job]:
 
 # ------------------------------------------------------------------ Remote OK
 def remoteok(profile, cfg) -> list[Job]:
-    r = get("https://remoteok.com/api")
-    r.raise_for_status()
     jobs = []
-    for j in r.json():
+    for j in _feed_json("remoteok", "https://remoteok.com/api"):
         if not isinstance(j, dict) or not j.get("id"):
             continue  # first element is the legal notice
         post_url = safe_url(j.get("url"))
@@ -105,10 +127,8 @@ def remoteok(profile, cfg) -> list[Job]:
 
 # ------------------------------------------------------------------ Jobicy
 def jobicy(profile, cfg) -> list[Job]:
-    r = get("https://jobicy.com/api/jobs", params={"count": 100})
-    r.raise_for_status()
     jobs = []
-    for j in r.json().get("jobs", []):
+    for j in _feed_json("jobicy", "https://jobicy.com/api/jobs", params={"count": 100}).get("jobs", []):
         jt = j.get("jobType")
         jobs.append(Job(
             source="Jobicy", title=html_to_text(j.get("jobTitle")), company=html_to_text(j.get("companyName")),
@@ -124,9 +144,11 @@ def jobicy(profile, cfg) -> list[Job]:
 
 # ------------------------------------------------------------------ We Work Remotely
 def weworkremotely(profile, cfg) -> list[Job]:
-    r = get("https://weworkremotely.com/remote-jobs.rss")
-    r.raise_for_status()
-    root = ET.fromstring(r.content)
+    def load():
+        r = get("https://weworkremotely.com/remote-jobs.rss")
+        r.raise_for_status()
+        return r.content
+    root = ET.fromstring(cached("feed|wwr", FEED_TTL, load))
     jobs = []
     for it in root.iter("item"):
         full = it.findtext("title") or ""
@@ -145,10 +167,8 @@ def weworkremotely(profile, cfg) -> list[Job]:
 
 # ------------------------------------------------------------------ Working Nomads
 def workingnomads(profile, cfg) -> list[Job]:
-    r = get("https://www.workingnomads.com/api/exposed_jobs/")
-    r.raise_for_status()
     jobs = []
-    for j in r.json():
+    for j in _feed_json("workingnomads", "https://www.workingnomads.com/api/exposed_jobs/"):
         u = safe_url(j.get("url"))
         jobs.append(Job(
             source="Working Nomads", title=j.get("title", ""), company=j.get("company_name", ""),
@@ -166,14 +186,14 @@ def _jsearch_usage(path: Path) -> dict:
         return {}
 
 
-def jsearch(profile, cfg, key: str, usage_file: Path) -> list[Job]:
+def jsearch(profile, cfg, key: str, usage_file: Path | None = None) -> list[Job]:
     """Google for Jobs via RapidAPI: covers LinkedIn, Indeed, Glassdoor, bdjobs, company sites...
 
     Uses 1 request per query; stays inside the monthly free quota set in config.toml.
     """
     jc = cfg.get("jsearch", {})
     month = datetime.now().strftime("%Y-%m")
-    usage = _jsearch_usage(usage_file)
+    usage = _jsearch_usage(usage_file) if usage_file else {}
     used = int(usage.get(month, 0))
     budget = min(int(jc.get("max_requests_per_run", 8)), int(jc.get("monthly_limit", 200)) - used)
     if budget <= 0:
@@ -231,11 +251,12 @@ def jsearch(profile, cfg, key: str, usage_file: Path) -> list[Job]:
                                    j.get("job_salary_currency"), (j.get("job_salary_period") or "").lower()),
                     job_type=j.get("job_employment_type") or "",
                 ))
-            time.sleep(1.2)
+            time.sleep(0.6)
     finally:
-        usage[month] = used + calls
-        usage_file.parent.mkdir(parents=True, exist_ok=True)
-        usage_file.write_text(json.dumps(usage, indent=2), encoding="utf-8")
+        if usage_file:
+            usage[month] = used + calls
+            usage_file.parent.mkdir(parents=True, exist_ok=True)
+            usage_file.write_text(json.dumps(usage, indent=2), encoding="utf-8")
     return jobs
 
 

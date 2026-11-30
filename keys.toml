@@ -1,8 +1,0 @@
-# API keys (keep this file private). Leave a value empty to skip that source.
-
-# RapidAPI key with a (free) subscription to "JSearch" – adds LinkedIn, Indeed, Glassdoor,
-# bdjobs and company career pages via Google for Jobs. See README.md.
-jsearch_api_key = ""
-
-# ReliefWeb approved appname – adds UN / NGO / development-sector jobs. See README.md.
-reliefweb_appname = ""

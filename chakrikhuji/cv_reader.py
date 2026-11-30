@@ -1,6 +1,7 @@
 """Read the CV and turn it into search titles + skills."""
 from __future__ import annotations
 
+import io
 import re
 import zipfile
 import xml.etree.ElementTree as ET
@@ -35,21 +36,34 @@ def find_cv(folder: Path, explicit: str = "") -> Path | None:
     return max(files, key=lambda p: p.stat().st_mtime) if files else None
 
 
-def read_text(path: Path) -> str:
-    ext = path.suffix.lower()
+MAX_UNZIPPED = 30_000_000  # guard against zip bombs in uploaded .docx files
+
+
+def read_bytes(data: bytes, ext: str) -> str:
+    """Extract plain text from a CV file's bytes (.pdf, .docx, .txt, .md)."""
+    ext = ext.lower()
     if ext == ".pdf":
         from pypdf import PdfReader
-        reader = PdfReader(str(path))
-        return "\n".join((page.extract_text() or "") for page in reader.pages)
+        reader = PdfReader(io.BytesIO(data))
+        return "\n".join((page.extract_text() or "") for page in reader.pages[:30])
     if ext == ".docx":
         ns = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-        with zipfile.ZipFile(path) as z:
-            root = ET.fromstring(z.read("word/document.xml"))
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            info = z.getinfo("word/document.xml")
+            if info.file_size > MAX_UNZIPPED:
+                raise ValueError("the Word file is too large to read")
+            root = ET.fromstring(z.read(info))
         paras = []
         for p in root.iter(ns + "p"):
             paras.append("".join(t.text or "" for t in p.iter(ns + "t")))
         return "\n".join(paras)
-    return path.read_text(encoding="utf-8", errors="replace")
+    if ext in (".txt", ".md"):
+        return data.decode("utf-8", errors="replace")
+    raise ValueError("unsupported file type – use PDF, DOCX or TXT")
+
+
+def read_text(path: Path) -> str:
+    return read_bytes(path.read_bytes(), path.suffix)
 
 
 _SKIP_SECTIONS = {"reference", "references", "personal information", "personal details"}
@@ -93,7 +107,10 @@ def _skills_section(text: str) -> list[str]:
 
 
 def build_profile(cv_path: Path, cfg: dict) -> Profile:
-    full_text = read_text(cv_path)
+    return build_profile_from_text(read_text(cv_path), cfg, str(cv_path))
+
+
+def build_profile_from_text(full_text: str, cfg: dict, cv_name: str = "") -> Profile:
     text = _strip_sections(full_text)
     ntext = norm(text)
     s = cfg.get("search", {})
@@ -149,7 +166,7 @@ def build_profile(cv_path: Path, cfg: dict) -> Profile:
     skills = [k for k in dedup(skills) if norm(k) not in generic]
 
     return Profile(
-        cv_file=str(cv_path),
+        cv_file=cv_name,
         search_titles=all_titles[:max_titles],
         match_titles=all_titles,
         skills=skills,

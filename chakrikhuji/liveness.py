@@ -15,7 +15,7 @@ from bs4 import BeautifulSoup
 
 from . import vocab
 from .models import Job
-from .util import USER_AGENT, get, host_of, safe_url
+from .util import USER_AGENT, cached, get, host_of, safe_url
 
 _BAD_APPLY = re.compile(r"(login|log-in|signin|sign-in|signup|sign-up|register|subscribe|post-a-job|pricing|"
                         r"hire|employer|premium|/job-alert)", re.I)
@@ -23,7 +23,11 @@ _LISTING_PATHS = {"", "/", "/jobs", "/remote-jobs", "/careers", "/job", "/search
 
 
 def _robots(host_url: str) -> RobotFileParser | None:
-    """Return a parser, or None meaning 'not allowed / unknown' (be conservative)."""
+    """Return a parser, or None meaning 'not allowed / unknown' (be conservative). Cached 6 h."""
+    return cached(f"robots|{host_url}", 6 * 3600, lambda: _load_robots(host_url))
+
+
+def _load_robots(host_url: str) -> RobotFileParser | None:
     rp = RobotFileParser()
     try:
         r = get(host_url + "/robots.txt", timeout=15, retries=0)
@@ -95,7 +99,10 @@ def _check_one(job: Job) -> None:
             job.apply_url = found
 
 
-def check_live(jobs: list[Job], delay: float = 1.5, workers: int = 6, log=print) -> None:
+def check_live(jobs: list[Job], delay: float = 1.5, workers: int = 6, log=print,
+               deadline: float | None = None) -> None:
+    """Check each job's post page. With a deadline (time.time() value), jobs not reached in
+    time are left with job.live == "" so the caller can check them in a later call."""
     by_host: dict[str, list[Job]] = defaultdict(list)
     for j in jobs:
         if j.post_url:
@@ -103,11 +110,18 @@ def check_live(jobs: list[Job], delay: float = 1.5, workers: int = 6, log=print)
         else:
             j.live = "unverified: no post link"
 
+    def late() -> bool:
+        return deadline is not None and time.time() > deadline
+
     def run_host(host: str, items: list[Job]):
+        if late():
+            return
         scheme = urlparse(items[0].post_url).scheme
         rp = _robots(f"{scheme}://{host}")
         blocked, fetched = 0, 0
         for i, j in enumerate(items):
+            if late():
+                break  # j.live stays "" -> not checked yet
             if rp is None or not rp.can_fetch(USER_AGENT, j.post_url):
                 j.live = "unverified: site does not allow automated checks"
                 continue
@@ -121,7 +135,7 @@ def check_live(jobs: list[Job], delay: float = 1.5, workers: int = 6, log=print)
             fetched += 1
             if re.search(r"HTTP (401|403|429)", j.live):
                 blocked += 1
-            if i < len(items) - 1:
+            if i < len(items) - 1 and not late():
                 time.sleep(delay)
         note = f" (site blocks checks; stopped after {fetched})" if fetched >= 3 and blocked == fetched else ""
         log(f"   {len(items):>3} page(s) on {host}{note}")

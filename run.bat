@@ -6,7 +6,7 @@ if not exist ".venv\Scripts\python.exe" (
   python -m venv .venv || goto :err
   ".venv\Scripts\python.exe" -m pip install -q -r requirements.txt || goto :err
 )
-".venv\Scripts\python.exe" -m jobfinder --open %*
+".venv\Scripts\python.exe" -m chakrikhuji --open %*
 echo.
 pause
 exit /b 0

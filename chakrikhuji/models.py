@@ -38,3 +38,17 @@ class Job:
         c = re.sub(r"[^a-z0-9]+", " ", self.company.lower()).strip()
         c = re.sub(r"\b(inc|llc|ltd|limited|gmbh|co|corp|corporation|plc|pvt|private)\b", "", c).strip()
         return f"{t}|{c}"
+
+    def to_dict(self) -> dict:
+        """JSON-friendly version for the web app."""
+        return {
+            "key": self.key(), "source": self.source, "also_on": self.also_on, "title": self.title,
+            "company": self.company, "post_url": self.post_url, "apply_url": self.apply_url or self.post_url,
+            "where": self.where, "where_kind": self.where_kind,
+            "posted_at": self.posted_at.isoformat() if self.posted_at else None,
+            "expires_at": self.expires_at.isoformat() if self.expires_at else None,
+            "deadline": self.deadline.isoformat() if self.deadline else None,
+            "salary": self.salary, "job_type": self.job_type, "hq": self.hq if self.hq != self.location else "",
+            "score": self.score, "matched": self.matched_titles + self.matched_skills,
+            "description": self.description[:20000], "live": self.live,
+        }

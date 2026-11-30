@@ -1,0 +1,13 @@
+# Never upload private or local-only files to Vercel
+keys.toml
+cv/
+data/
+output/
+.venv/
+**/__pycache__/
+*.bat
+dev_server.py
+job_search/
+.localdata/
+.env*
+CV/

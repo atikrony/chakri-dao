@@ -1,0 +1,125 @@
+"""Key-value storage for user data.
+
+On Vercel: Upstash Redis over its REST API (add "Upstash for Redis" from the Vercel Marketplace;
+it sets KV_REST_API_URL / KV_REST_API_TOKEN). Locally (dev_server.py): a JSON file in .localdata/.
+Values are strings; callers encrypt anything private before storing it (see security.py).
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+from pathlib import Path
+
+import requests
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+class StoreError(Exception):
+    """Storage is not configured or not reachable."""
+
+
+class UpstashStore:
+    def __init__(self, url: str, token: str):
+        self.url = url.rstrip("/")
+        self.s = requests.Session()
+        self.s.headers["Authorization"] = f"Bearer {token}"
+
+    def _cmd(self, *args):
+        try:
+            r = self.s.post(self.url, json=[str(a) for a in args], timeout=15)
+            data = r.json()
+        except (requests.RequestException, ValueError) as e:
+            raise StoreError(f"database not reachable: {type(e).__name__}") from e
+        if r.status_code != 200 or "error" in data:
+            raise StoreError(f"database error: {data.get('error', r.status_code)}")
+        return data.get("result")
+
+    def get(self, key: str) -> str | None:
+        return self._cmd("GET", key)
+
+    def set(self, key: str, value: str, ttl: int | None = None) -> None:
+        if ttl:
+            self._cmd("SET", key, value, "EX", int(ttl))
+        else:
+            self._cmd("SET", key, value)
+
+    def delete(self, *keys: str) -> None:
+        if keys:
+            self._cmd("DEL", *keys)
+
+    def incr(self, key: str, ttl: int) -> int:
+        n = int(self._cmd("INCR", key))
+        if n == 1:
+            self._cmd("EXPIRE", key, int(ttl))
+        return n
+
+
+class FileStore:
+    """Single-process store for local development only."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.lock = threading.Lock()
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _load(self) -> dict:
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        now = time.time()
+        return {k: v for k, v in data.items() if not v[1] or v[1] > now}
+
+    def _save(self, data: dict) -> None:
+        tmp = self.path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+    def get(self, key):
+        with self.lock:
+            v = self._load().get(key)
+            return v[0] if v else None
+
+    def set(self, key, value, ttl=None):
+        with self.lock:
+            d = self._load()
+            d[key] = [value, time.time() + ttl if ttl else 0]
+            self._save(d)
+
+    def delete(self, *keys):
+        with self.lock:
+            d = self._load()
+            for k in keys:
+                d.pop(k, None)
+            self._save(d)
+
+    def incr(self, key, ttl):
+        with self.lock:
+            d = self._load()
+            v = d.get(key)
+            n = int(v[0]) + 1 if v else 1
+            d[key] = [str(n), v[1] if v else time.time() + ttl]
+            self._save(d)
+            return n
+
+
+_store = None
+_store_lock = threading.Lock()
+
+
+def get_store():
+    global _store
+    with _store_lock:
+        if _store is None:
+            url = os.environ.get("KV_REST_API_URL") or os.environ.get("UPSTASH_REDIS_REST_URL")
+            token = os.environ.get("KV_REST_API_TOKEN") or os.environ.get("UPSTASH_REDIS_REST_TOKEN")
+            if url and token:
+                _store = UpstashStore(url, token)
+            elif os.environ.get("VERCEL"):
+                raise StoreError("database not configured: connect Upstash Redis to this Vercel project")
+            else:
+                _store = FileStore(ROOT / ".localdata" / "store.json")
+        return _store

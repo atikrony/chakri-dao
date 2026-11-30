@@ -1,3 +1,13 @@
+# private: API keys and your CV
+keys.toml
 cv/
+# local output of the command-line version
 data/
 output/
+# Python / tooling
+.venv/
+__pycache__/
+*.pyc
+.vercel/
+.env*
+.localdata/

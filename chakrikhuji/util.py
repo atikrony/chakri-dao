@@ -13,10 +13,34 @@ from bs4 import BeautifulSoup
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "JobFinder/1.0 (personal job search, low volume)"
+    "ChakriKhuji/2.0 (job search for individual users, low volume)"
 )
 TIMEOUT = 25
 _local = threading.local()
+_cache: dict[str, tuple[float, object]] = {}
+_cache_lock = threading.Lock()
+
+
+def cached(key: str, ttl: float, fn):
+    """Remember fn()'s result for ttl seconds (per server instance).
+
+    Public feeds are the same for every user, so one fetch serves many searches
+    and keeps us polite to the job sites (e.g. Remotive asks for ~4 calls a day).
+    """
+    now = time.time()
+    with _cache_lock:
+        hit = _cache.get(key)
+        if hit and now - hit[0] < ttl:
+            return hit[1]
+    value = fn()
+    if value is None:  # failed fetch: don't remember it, try again next time
+        return None
+    with _cache_lock:
+        _cache[key] = (time.time(), value)
+        if len(_cache) > 500:  # keep memory bounded
+            for k, _ in sorted(_cache.items(), key=lambda kv: kv[1][0])[:100]:
+                _cache.pop(k, None)
+    return value
 
 
 def session() -> requests.Session:

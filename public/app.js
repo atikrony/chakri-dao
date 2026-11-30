@@ -1,0 +1,583 @@
+/* Chakri Khuji – single-page app. Pages: / (sign in), /jobs, /jobs/<id>, /cv, /preferences */
+(() => {
+"use strict";
+
+// ------------------------------------------------------------------ helpers
+const $ = id => document.getElementById(id);
+const view = $("view");
+
+/** h("div", {class: "x", onclick: fn}, child, "text", ...) – builds DOM safely (text is never parsed as HTML). */
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const c of kids.flat()) if (c != null && c !== false) e.append(c instanceof Node ? c : String(c));
+  return e;
+}
+const safeUrl = u => (typeof u === "string" && /^https?:\/\//i.test(u)) ? u : "";
+const fmtDate = s => { if (!s) return ""; const d = new Date(s); return isNaN(d) ? "" : d.toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }); };
+function ago(s) {
+  const sec = Math.max(0, (Date.now() - new Date(s)) / 1000);
+  if (sec < 60) return "just now";
+  const m = Math.round(sec / 60); if (m < 60) return m + (m === 1 ? " minute ago" : " minutes ago");
+  const hr = Math.round(m / 60); if (hr < 24) return hr + (hr === 1 ? " hour ago" : " hours ago");
+  const d = Math.round(hr / 24); return d + (d === 1 ? " day ago" : " days ago");
+}
+const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+
+let toastTimer;
+function toast(text) {
+  const t = $("toast"); t.textContent = text; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, 3500);
+}
+const msgBox = (text, kind = "err") => text ? h("div", { class: "msg " + kind, role: kind === "err" ? "alert" : null, text }) : null;
+
+// theme follows the system; nothing to toggle
+
+// ------------------------------------------------------------------ state (in memory only – cleared on logout)
+let me;            // undefined = not loaded yet, null = signed out, object = signed in
+let cfg = null;    // /api/config
+let jobsData;      // /api/jobs response
+let cvData;        // /api/cv response
+let prefs;         // /api/prefs response
+let listFilter = { q: "", kind: "all", limit: 30 };
+let searching = false, liveGen = 0;
+let flash = "";    // message to show on the next page
+
+function clearState() {
+  me = null; jobsData = cvData = prefs = undefined; liveGen++; searching = false;
+  listFilter = { q: "", kind: "all", limit: 30 };
+}
+
+// ------------------------------------------------------------------ API
+class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
+
+async function api(path, { method = "GET", body } = {}) {
+  const opts = { method, credentials: "same-origin", headers: {} };
+  if (method !== "GET") opts.headers["X-CK"] = "1";
+  if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
+  let r;
+  try { r = await fetch("/api/" + path, opts); }
+  catch { throw new HttpError(0, "Could not reach the server. Check your internet connection and try again."); }
+  let data = {};
+  try { data = await r.json(); } catch {}
+  if (r.status === 401 && path !== "auth" && path !== "me") {
+    const wasIn = !!me; clearState();
+    if (wasIn) flash = "Your session has ended. Please sign in again.";
+    go("/", { replace: true });
+    throw new HttpError(401, data.error || "Please sign in.");
+  }
+  if (!r.ok) throw new HttpError(r.status, data.error || (r.status === 504 ? "That took too long. Please try again." : `Request failed (${r.status}).`));
+  return data;
+}
+
+// ------------------------------------------------------------------ router (real URLs, so the browser Back button works)
+history.scrollRestoration = "manual";
+const scrolls = {};
+let idx = (history.state && history.state.idx) || 0;
+if (!history.state) history.replaceState({ idx: 0 }, "");
+
+function go(path, { replace = false } = {}) {
+  scrolls[idx] = scrollY;
+  if (replace) history.replaceState({ idx }, "", path);
+  else { idx += 1; history.pushState({ idx }, "", path); }
+  render(true);
+}
+/** In-app Back button: previous page if there is one inside the app, else a sensible parent page. */
+function back(fallback) {
+  if (idx > 0) history.back(); else go(fallback, { replace: true });
+}
+addEventListener("popstate", e => { scrolls[idx] = scrollY; idx = (e.state && e.state.idx) || 0; render(false); });
+// after logout, a page restored from the back/forward cache must be re-checked with the server
+addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+document.addEventListener("click", e => {
+  const a = e.target.closest("a[data-link]");
+  if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+  e.preventDefault(); go(a.getAttribute("href"));
+});
+
+let renderSeq = 0;
+async function render(isNew) {
+  const seq = ++renderSeq;
+  const path = location.pathname.replace(/\/+$/, "") || "/";
+  if (me === undefined) {
+    try { const d = await api("me"); me = d.user ? d : null; }
+    catch (e) {
+      if (e.status !== 401) { me = undefined; return showFatal(e.message); }
+      me = null;
+    }
+    if (seq !== renderSeq) return;
+  }
+  updateHeader(path);
+  let page;
+  if (path === "/") {
+    if (me) return go(me.has_cv ? "/jobs" : "/cv", { replace: true });
+    page = pageWelcome;
+  } else if (!me) {
+    flash = flash || "Please sign in to continue.";
+    return go("/", { replace: true });
+  } else if (path === "/jobs") page = pageJobs;
+  else if (/^\/jobs\/[a-f0-9]{12}$/.test(path)) page = () => pageJob(path.slice(6));
+  else if (path === "/cv") page = pageCv;
+  else if (path === "/preferences") page = pagePrefs;
+  else page = pageNotFound;
+  view.textContent = "";
+  try { await page(seq); } catch (e) { if (e.status !== 401 && seq === renderSeq) { view.textContent = ""; view.append(msgBox(e.message)); } }
+  if (seq !== renderSeq) return;
+  scrollTo(0, isNew ? 0 : (scrolls[idx] || 0));
+  if (isNew) view.focus({ preventScroll: true });
+}
+const stale = seq => seq !== renderSeq;
+
+function updateHeader(path) {
+  const inApp = !!me;
+  $("nav").hidden = $("user").hidden = !inApp;
+  document.querySelector(".brand").setAttribute("href", inApp ? "/jobs" : "/");
+  for (const a of $("nav").querySelectorAll("a")) {
+    const on = path === a.getAttribute("href") || (a.getAttribute("href") === "/jobs" && path.startsWith("/jobs/"));
+    on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
+  }
+  if (inApp) {
+    $("email").textContent = me.user.email;
+    const pic = safeUrl(me.user.picture);
+    $("avatar").hidden = !pic; if (pic) $("avatar").src = pic;
+  }
+  const titles = { "/": "Sign in", "/jobs": "Jobs for you", "/cv": "My CV", "/preferences": "Preferences" };
+  document.title = (titles[path] || (path.startsWith("/jobs/") ? "Job details" : "Chakri Khuji")) + " · Chakri Khuji";
+}
+
+function showFatal(text) {
+  view.textContent = "";
+  view.append(h("div", { class: "card empty" }, h("h2", { text: "Something went wrong" }), h("p", { class: "muted", text }),
+    h("button", { class: "btn", type: "button", onclick: () => location.reload() }, "Try again")));
+}
+
+const backBtn = (label, fallback) => h("button", { class: "back", type: "button", onclick: () => back(fallback) }, "← ", label);
+function takeFlash(kind = "info") { const f = flash; flash = ""; return msgBox(f, kind); }
+
+// ------------------------------------------------------------------ logout
+$("logout").addEventListener("click", async () => {
+  $("logout").disabled = true;
+  try { await api("auth", { method: "POST", body: { action: "logout" } }); } catch {}
+  try { window.google && google.accounts && google.accounts.id.disableAutoSelect(); } catch {}
+  clearState();
+  // replace() so this page is not kept in history; the private pages are re-checked if visited again
+  location.replace("/");
+});
+
+// ------------------------------------------------------------------ page: welcome / sign in
+async function pageWelcome(seq) {
+  if (!cfg) cfg = await api("config");
+  if (stale(seq)) return;
+  const signin = h("div", { class: "signin", id: "gbtn" });
+  const err = h("div");
+  view.append(
+    takeFlash("warn") || "",
+    h("section", { class: "hero" },
+      h("h1", { text: "Upload your CV once. Get live jobs that match it." }),
+      h("p", { text: "Remote jobs from around the world and office jobs in Bangladesh, ranked by how well they fit your CV. Expired posts are removed automatically." })),
+    signin, err,
+    h("p", { class: "small muted", style: "text-align:center" }, "Your CV and job lists are private to your account and stored encrypted. We never apply or email anyone on your behalf."),
+    h("div", { class: "steps3" },
+      h("div", { class: "card" }, h("b", { text: "1" }), h("div", { text: "Sign in with your Google account" })),
+      h("div", { class: "card" }, h("b", { text: "2" }), h("div", { text: "Upload your CV – update it any time" })),
+      h("div", { class: "card" }, h("b", { text: "3" }), h("div", { text: "Get matching jobs with apply links" }))),
+  );
+
+  const done = d => {
+    me = { user: d.user, has_cv: d.has_cv };
+    go(d.has_cv ? "/jobs" : "/cv", { replace: true });  // replace: Back won't return to the sign-in page
+  };
+  const fail = e => { err.textContent = ""; err.append(msgBox(e.message)); };
+
+  if (cfg.google_client_id) {
+    signin.append(h("div", { class: "muted small", text: "Loading Google sign-in…" }));
+    loadGoogle().then(() => {
+      if (stale(seq)) return;
+      google.accounts.id.initialize({
+        client_id: cfg.google_client_id, ux_mode: "popup", auto_select: false,
+        callback: async resp => {
+          try { done(await api("auth", { method: "POST", body: { action: "login", credential: resp.credential } })); }
+          catch (e) { fail(e); }
+        },
+      });
+      signin.textContent = "";
+      const box = h("div"); signin.append(box);
+      google.accounts.id.renderButton(box, { theme: "filled_black", size: "large", shape: "pill", text: "continue_with", width: 300 });
+    }).catch(() => { signin.textContent = ""; fail(new Error("Google sign-in could not load. Check your connection or disable blockers for this site.")); });
+  } else if (cfg.dev_login) {
+    const email = h("input", { type: "email", placeholder: "any email (local testing only)", "aria-label": "Email", required: true });
+    signin.append(h("form", { class: "devlogin", onsubmit: async e => {
+      e.preventDefault();
+      try { done(await api("auth", { method: "POST", body: { action: "dev", email: email.value } })); } catch (x) { fail(x); }
+    } }, email, h("button", { class: "btn", type: "submit" }, "Dev sign-in")));
+    signin.append(h("div", { class: "small muted", text: "GOOGLE_CLIENT_ID is not set, so a local test sign-in is shown instead of Google." }));
+  } else {
+    signin.append(msgBox("Sign-in is not set up yet (GOOGLE_CLIENT_ID is missing on the server)."));
+  }
+}
+
+let googlePromise;
+function loadGoogle() {
+  if (window.google && google.accounts) return Promise.resolve();
+  return googlePromise ||= new Promise((res, rej) => {
+    const s = document.createElement("script");
+    s.src = "https://accounts.google.com/gsi/client"; s.async = true;
+    s.onload = res; s.onerror = () => { googlePromise = null; rej(); };
+    document.head.appendChild(s);
+  });
+}
+
+// ------------------------------------------------------------------ page: My CV
+async function pageCv(seq) {
+  if (!cvData) cvData = await api("cv");
+  if (stale(seq)) return;
+  const status = h("div");
+  view.append(backBtn("Back", "/jobs"), h("h1", { text: "My CV" }), takeFlash() || "", status);
+
+  const fileInput = h("input", { type: "file", accept: ".pdf,.docx,.txt,.md", hidden: true });
+  fileInput.addEventListener("change", () => { if (fileInput.files[0]) upload(fileInput.files[0]); fileInput.value = ""; });
+  view.append(fileInput);
+
+  async function upload(f) {
+    status.textContent = "";
+    if (!/\.(pdf|docx|txt|md)$/i.test(f.name)) return status.append(msgBox("Please choose a PDF, DOCX or TXT file."));
+    if (f.size > 3 * 1024 * 1024) return status.append(msgBox("That file is larger than 3 MB. Please upload a smaller version."));
+    status.append(h("div", { class: "msg info row" }, h("span", { class: "spin" }), "Uploading and reading " + f.name + "…"));
+    try {
+      const data = await new Promise((res, rej) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result).split(",")[1] || "");
+        r.onerror = () => rej(new Error("The file could not be opened."));
+        r.readAsDataURL(f);
+      });
+      const hadCv = !!(cvData && cvData.cv);
+      cvData = await api("cv", { method: "POST", body: { filename: f.name, data } });
+      me.has_cv = true;
+      if (jobsData && jobsData.results) jobsData.stale = true;
+      flash = hadCv ? "CV updated. Your next search will use the new version." : "CV uploaded. Check the job titles below, then find jobs.";
+      render(false);
+    } catch (e) { status.textContent = ""; status.append(msgBox(e.message)); }
+  }
+
+  if (!cvData.cv) {
+    const drop = h("label", { class: "drop", tabindex: "0", onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } } },
+      h("strong", { text: "Drop your CV here or click to choose" }), h("span", { class: "small muted", text: "PDF, DOCX or TXT · up to 3 MB" }));
+    drop.addEventListener("click", () => fileInput.click());
+    ["dragenter", "dragover"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
+    drop.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if (f) upload(f); });
+    view.append(h("p", { class: "muted", text: "Upload your CV to get started. You can replace it any time – every new search reads your latest CV." }),
+      h("div", { class: "card" }, drop));
+    return;
+  }
+
+  const c = cvData.cv, p = cvData.profile, ed = cvData.edits;
+  const ext = (c.filename.split(".").pop() || "").toUpperCase().slice(0, 4);
+  view.append(h("div", { class: "card" },
+    h("div", { class: "file" }, h("div", { class: "ic", text: ext }),
+      h("div", null, h("b", { text: c.filename }), h("span", { class: "small muted", text: `Uploaded ${fmtDate(c.uploaded_at)} (${ago(c.uploaded_at)}) · ${kb(c.size)}` }))),
+    h("div", { class: "row", style: "margin-top:16px" },
+      h("button", { class: "btn", type: "button", onclick: () => fileInput.click() }, "Replace CV"),
+      h("a", { class: "btn ghost", href: "/api/cvfile", download: c.filename }, "Download"),
+      h("button", { class: "btn danger", type: "button", onclick: async () => {
+        if (!confirm("Remove your CV? Your current job list will also be cleared.")) return;
+        try { cvData = await api("cv", { method: "DELETE" }); me.has_cv = false; jobsData = undefined; toast("CV removed"); render(false); }
+        catch (e) { status.textContent = ""; status.append(msgBox(e.message)); }
+      } }, "Remove")),
+    h("p", { class: "small muted", style: "margin:12px 0 0", text: "Each time you search, your latest CV is read again, so any changes are included automatically." })));
+
+  // what we read + the user's own edits
+  const card = h("div", { class: "card" }, h("h2", { text: "What we read from your CV" }), msgBox(p.warning, "warn") || "");
+  const saveEdits = async patch => {
+    try {
+      prefs = await api("prefs", { method: "PUT", body: patch });
+      cvData = await api("cv");
+      if (jobsData && jobsData.results) jobsData.stale = true;
+      render(false);
+    } catch (e) { toast(e.message); }
+  };
+  const lc = s => s.toLowerCase();
+  const without = (list, v) => list.filter(x => lc(x) !== lc(v));
+  const chipList = (items, highlightN, onRemove) => h("div", { class: "chips" },
+    items.length ? items.map((t, i) => h("span", { class: "chip" + (i < highlightN ? " on" : "") }, t,
+      h("button", { type: "button", "aria-label": "Remove " + t, title: "Remove", onclick: () => onRemove(t) }, "×")))
+      : h("span", { class: "small muted", text: "None yet – add some below." }));
+  const addForm = (placeholder, max, onAdd) => {
+    const inp = h("input", { type: "text", placeholder, maxlength: max, "aria-label": placeholder });
+    return h("form", { class: "add", onsubmit: e => { e.preventDefault(); const v = inp.value.split(",").map(s => s.trim()).filter(Boolean); if (v.length) onAdd(v); } },
+      inp, h("button", { class: "btn", type: "submit" }, "Add"));
+  };
+  card.append(
+    h("label", { class: "fld" }, "Job titles ", h("small", { text: `· the first ${p.searched_count} (highlighted) are searched; all are used to rank matches` })),
+    chipList(p.titles, p.searched_count, t => saveEdits(
+      ed.extra_titles.some(x => lc(x) === lc(t)) ? { extra_titles: without(ed.extra_titles, t) } : { exclude_titles: [...ed.exclude_titles, t] })),
+    addForm("Add a job title, e.g. Data Analyst", 80, vals => saveEdits({
+      extra_titles: [...vals, ...ed.extra_titles.filter(x => !vals.some(v => lc(v) === lc(x)))],
+      exclude_titles: ed.exclude_titles.filter(x => !vals.some(v => lc(v) === lc(x))) })),
+    h("label", { class: "fld" }, "Skills ", h("small", { text: "· used to score how well each job fits you" })),
+    chipList(p.skills, 0, s => saveEdits(
+      ed.extra_skills.some(x => lc(x) === lc(s)) ? { extra_skills: without(ed.extra_skills, s) } : { exclude_skills: [...ed.exclude_skills, s] })),
+    addForm("Add a skill, e.g. Excel", 60, vals => saveEdits({
+      extra_skills: [...ed.extra_skills, ...vals.filter(v => !ed.extra_skills.some(x => lc(x) === lc(v)))],
+      exclude_skills: ed.exclude_skills.filter(x => !vals.some(v => lc(v) === lc(x))) })),
+  );
+  const removed = ed.exclude_titles.length + ed.exclude_skills.length;
+  if (removed) card.append(h("p", { class: "small muted", style: "margin:14px 0 0" }, `You removed ${removed} item${removed > 1 ? "s" : ""}. `,
+    h("button", { class: "linkbtn", type: "button", onclick: () => saveEdits({ exclude_titles: [], exclude_skills: [] }) }, "Restore them")));
+  view.append(card,
+    h("div", { class: "row" }, h("button", { class: "btn big", type: "button", onclick: () => { runAfterOpen = true; go("/jobs"); } }, "Find jobs with this CV")));
+}
+
+// ------------------------------------------------------------------ page: preferences
+async function pagePrefs(seq) {
+  if (!prefs) prefs = await api("prefs");
+  if (stale(seq)) return;
+  const p = prefs;
+  const sel = (id, opts, val) => h("select", { id }, opts.map(([v, t]) => h("option", { value: v, selected: String(v) === String(val) }, t)));
+  const chk = (id, on, label, hint) => h("label", { class: "check" }, h("input", { type: "checkbox", id, checked: on }), h("span", null, label, hint ? h("span", { class: "muted", text: " " + hint }) : ""));
+  const age = sel("age", [[7, "the last 7 days"], [14, "the last 14 days"], [30, "the last 30 days"], [60, "the last 60 days"]], p.max_age_days);
+  const strict = sel("strict", [[50, "Close matches only"], [40, "Job title must match (recommended)"], [30, "Broad – skills alone are enough"]], p.min_score);
+  const exclude = h("input", { type: "text", id: "exclude", maxlength: 300, placeholder: "e.g. Senior, Lead, Director", value: p.exclude_title_words.join(", ") });
+  const jkey = h("input", { type: "password", id: "jkey", maxlength: 200, autocomplete: "off", placeholder: p.has_jsearch_key ? "•••••••• (saved – type to replace)" : "X-RapidAPI-Key (optional)" });
+  const status = h("div");
+
+  const form = h("form", { class: "card", onsubmit: async e => {
+    e.preventDefault();
+    const body = {
+      max_age_days: +age.value, min_score: +strict.value,
+      exclude_title_words: exclude.value.split(",").map(s => s.trim()).filter(Boolean),
+      remote_anywhere: $("anywhere").checked, include_unclear_region: $("unclear").checked, check_live: $("checklive").checked,
+    };
+    if (jkey.value.trim()) body.jsearch_key = jkey.value.trim();
+    try { prefs = await api("prefs", { method: "PUT", body }); if (jobsData && jobsData.results) jobsData.stale = true; toast("Preferences saved"); render(false); }
+    catch (x) { status.textContent = ""; status.append(msgBox(x.message)); }
+  } },
+    h("div", { class: "grid" },
+      h("div", null, h("label", { class: "fld", for: "age" }, "Show jobs posted within"), age),
+      h("div", null, h("label", { class: "fld", for: "strict" }, "How close a match"), strict)),
+    h("label", { class: "fld", for: "exclude" }, "Skip job titles containing ", h("small", { text: "· comma separated" })), exclude,
+    h("label", { class: "fld" }, "Where"),
+    chk("anywhere", p.remote_anywhere, "Also show remote jobs where the employer prefers other countries", "(tagged, so you decide)"),
+    chk("unclear", p.include_unclear_region, "Show remote jobs that don't say which countries they accept", "(tagged “verify region”)"),
+    chk("checklive", p.check_live, "Open each job post to confirm it's still live", "(runs in the background)"),
+    h("details", { style: "margin-top:14px" }, h("summary", null, "Advanced: your own JSearch key for more results"),
+      h("p", { class: "small muted", text: "JSearch (Google for Jobs) adds LinkedIn, Indeed, Glassdoor, bdjobs and company career pages. Get a free key at rapidapi.com → JSearch → Basic plan. It is stored encrypted in your account and never shown again." }),
+      jkey,
+      p.has_jsearch_key ? h("button", { class: "linkbtn", type: "button", style: "margin-top:8px", onclick: async () => {
+        try { prefs = await api("prefs", { method: "PUT", body: { jsearch_key: "" } }); toast("Key removed"); render(false); } catch (x) { toast(x.message); }
+      } }, "Remove saved key") : ""),
+    status,
+    h("div", { class: "row", style: "margin-top:20px" }, h("button", { class: "btn", type: "submit" }, "Save preferences")));
+
+  const danger = h("div", { class: "card" }, h("h2", { text: "Your account" }),
+    h("p", { class: "small muted" }, "Signed in as ", h("b", { text: me.user.email }), ". Only you can see your CV, preferences and job lists."),
+    h("button", { class: "btn danger", type: "button", onclick: async () => {
+      if (!confirm("Delete your account? Your CV, preferences and job lists will be permanently deleted.")) return;
+      try { await api("account", { method: "DELETE" }); } catch (x) { return toast(x.message); }
+      clearState(); location.replace("/");
+    } }, "Delete my account and data"));
+  view.append(backBtn("Back", "/jobs"), h("h1", { text: "Preferences" }), h("p", { class: "muted", text: "These apply to your next search." }), form, danger);
+}
+
+// ------------------------------------------------------------------ page: job list
+let runAfterOpen = false;
+const TAGS = {
+  bangladesh: ["t-bd", "Bangladesh office"], remote: ["t-rm", "Remote · Bangladesh OK"],
+  remote_unclear: ["t-uc", "Remote · verify region"], remote_other: ["t-ot", "Remote · other regions preferred"],
+};
+
+async function pageJobs(seq) {
+  if (!me.has_cv) {
+    view.append(h("h1", { text: "Jobs for you" }), h("div", { class: "card empty" },
+      h("h2", { text: "Upload your CV to get started" }),
+      h("p", { class: "muted", text: "We read your CV to find jobs that match your experience and skills." }),
+      h("a", { class: "btn big", href: "/cv", "data-link": true }, "Upload my CV")));
+    return;
+  }
+  if (jobsData === undefined) jobsData = await api("jobs");
+  if (stale(seq)) return;
+  if (runAfterOpen) { runAfterOpen = false; return runSearch(); }
+  if (searching) return showSearching();
+
+  const res = jobsData.results;
+  view.append(h("div", { class: "spread" }, h("h1", { text: "Jobs for you" }),
+    h("button", { class: "btn", type: "button", onclick: runSearch }, res ? "Find new jobs" : "Find jobs")), takeFlash() || "");
+  if (!res) {
+    view.append(h("div", { class: "card empty" }, h("h2", { text: "No job list yet" }),
+      h("p", { class: "muted", text: "Click Find jobs. It takes about 15–40 seconds to search all job sites." }),
+      h("button", { class: "btn big", type: "button", onclick: runSearch }, "Find jobs")));
+    return;
+  }
+  view.append(h("p", { class: "small muted", style: "margin:0" },
+    `Updated ${ago(res.ran_at)} · from ${res.cv_filename} · ${res.scanned} jobs scanned`,
+    res.removed_expired ? ` · ${res.removed_expired} expired removed` : ""));
+  if (jobsData.stale) view.append(msgBox("Your CV or preferences changed since this list was made. Click “Find new jobs” to include the changes.", "warn"));
+
+  const q = h("input", { type: "search", placeholder: "Search title, company, skill…", "aria-label": "Search jobs", value: listFilter.q });
+  const kind = h("select", { "aria-label": "Show" }, [["all", "All jobs"], ["bd", "Open to Bangladesh"], ["bangladesh", "Bangladesh office"], ["new", "New since last time"]]
+    .map(([v, t]) => h("option", { value: v, selected: v === listFilter.kind }, t)));
+  const list = h("ul", { class: "jobs" }), status = h("div", { class: "status", id: "livestatus", "aria-live": "polite" });
+  const more = h("button", { class: "btn ghost more", type: "button" });
+  view.append(h("div", { class: "toolbar" }, q, kind), status, list, more);
+
+  const draw = () => {
+    const s = listFilter.q.toLowerCase().trim();
+    const vis = res.jobs.filter(j => {
+      if (listFilter.kind === "bd" && !(j.where_kind === "remote" || j.where_kind === "bangladesh")) return false;
+      if (listFilter.kind === "bangladesh" && j.where_kind !== "bangladesh") return false;
+      if (listFilter.kind === "new" && !j.is_new) return false;
+      return !s || [j.title, j.company, j.where, (j.matched || []).join(" "), j.description].join(" ").toLowerCase().includes(s);
+    });
+    list.textContent = "";
+    if (!vis.length) list.append(h("li", { class: "card empty muted" }, res.jobs.length ? "No jobs match this search." :
+      "No matching live jobs right now. Try adding more job titles on My CV, or “Broad” matching in Preferences."));
+    vis.slice(0, listFilter.limit).forEach(j => list.append(h("li", null, jobRow(j))));
+    more.hidden = vis.length <= listFilter.limit;
+    more.textContent = `Show more (${vis.length - listFilter.limit} more)`;
+    status.textContent = `${vis.length} job${vis.length === 1 ? "" : "s"}` + liveText();
+  };
+  let t;
+  q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { listFilter.q = q.value; listFilter.limit = 30; draw(); }, 150); });
+  kind.addEventListener("change", () => { listFilter.kind = kind.value; listFilter.limit = 30; draw(); });
+  more.addEventListener("click", () => { listFilter.limit += 30; draw(); });
+  draw();
+  startLiveCheck();
+}
+
+function jobRow(j) {
+  const tags = h("div", { class: "tags" },
+    j.is_new ? h("span", { class: "tag t-new", text: "NEW" }) : "",
+    TAGS[j.where_kind] ? h("span", { class: "tag " + TAGS[j.where_kind][0], text: TAGS[j.where_kind][1] }) : "",
+    j.live === "live" ? h("span", { class: "tag t-live", text: "✓ Live" }) : "");
+  const sub = [j.company || "Company not stated", j.posted_at ? "Posted " + fmtDate(j.posted_at) : "", j.salary].filter(Boolean).join(" · ");
+  return h("a", { class: "jobrow", href: "/jobs/" + j.id, "data-link": true, "data-id": j.id },
+    h("div", { class: "t" }, h("h3", { text: j.title }), h("div", { class: "sub", text: sub }), tags),
+    h("div", { class: "score", title: "How well this job matches your CV (0–100)" }, String(j.score), h("small", { text: "match" })));
+}
+
+function showSearching() {
+  view.textContent = "";
+  const line = h("b", { text: "Searching job sites…" }), sub = h("div", { class: "small muted", text: "This usually takes 15–40 seconds." });
+  view.append(h("h1", { text: "Jobs for you" }), h("div", { class: "card row", role: "status" }, h("span", { class: "spin" }), h("div", null, line, sub)));
+  const steps = ["Reading your latest CV…", "Searching remote job boards…", "Searching Bangladesh listings…", "Removing expired and duplicate posts…", "Scoring jobs against your CV…", "Almost there…"];
+  const t0 = Date.now();
+  const timer = setInterval(() => {
+    if (!line.isConnected) return clearInterval(timer);
+    const s = Math.round((Date.now() - t0) / 1000);
+    line.textContent = steps[Math.min(steps.length - 1, Math.floor(s / 7))];
+    sub.textContent = `${s} seconds · usually 15–40 seconds`;
+  }, 1000);
+}
+
+async function runSearch() {
+  if (searching) return;
+  searching = true; liveGen++;
+  if (location.pathname === "/jobs") showSearching();
+  try {
+    jobsData = await api("jobs", { method: "POST" });
+    listFilter = { q: "", kind: "all", limit: 30 };
+    const n = jobsData.results.jobs.length, nNew = jobsData.results.jobs.filter(j => j.is_new).length;
+    flash = n ? `Found ${n} matching job${n > 1 ? "s" : ""}${nNew ? ` (${nNew} new)` : ""}.` : "";
+  } catch (e) {
+    if (e.status === 401) { searching = false; return; }
+    flash = "";
+    toast(e.message);
+  }
+  searching = false;
+  if (location.pathname === "/jobs") render(false);
+}
+
+// ------------------------------------------------------------------ background live check (results are saved on the server)
+let liveState = { total: 0, done: 0, running: false };
+const liveText = () => {
+  if (!liveState.total) return "";
+  return liveState.running ? ` · checking posts are still live (${liveState.done} of ${liveState.total})…` : " · live check done";
+};
+
+async function startLiveCheck() {
+  const res = jobsData && jobsData.results;
+  if (!res || (liveState.running && liveState.gen === liveGen)) return;
+  const queue = res.jobs.filter(j => !j.live).map(j => j.id);
+  if (!queue.length) return;
+  const gen = liveGen, tries = {};
+  liveState = { total: queue.length, done: 0, running: true, gen };
+  while (queue.length && gen === liveGen) {
+    const batch = queue.splice(0, 25);
+    let out;
+    try { out = await api("check", { method: "POST", body: { ids: batch } }); }
+    catch { break; }
+    if (gen !== liveGen) break;
+    const removed = new Set(out.removed || []);
+    for (const id of batch) {
+      const j = res.jobs.find(x => x.id === id);
+      if (!j) continue;
+      if (removed.has(id)) {
+        res.jobs = res.jobs.filter(x => x.id !== id); res.removed_expired = (res.removed_expired || 0) + 1; liveState.done++;
+        const row = document.querySelector(`.jobrow[data-id="${id}"]`);
+        if (row) { row.classList.add("gone"); setTimeout(() => row.parentElement && row.parentElement.remove(), 1200); }
+      } else if (out.updated && out.updated[id]) {
+        Object.assign(j, out.updated[id]); liveState.done++;
+        const row = document.querySelector(`.jobrow[data-id="${id}"]`);
+        if (row && j.live === "live") row.replaceWith(jobRow(j));
+      } else if ((tries[id] = (tries[id] || 0) + 1) < 2) {
+        queue.push(id);  // not reached in time – try once more
+      } else { j.live = "not checked: ran out of time"; liveState.done++; }
+    }
+    const st = $("livestatus");
+    if (st) st.textContent = st.textContent.replace(/ · (checking|live check).*$/, "") + liveText();
+  }
+  if (liveState.gen !== gen) return;  // a newer search took over
+  liveState.running = false;
+  const st = $("livestatus");
+  if (st && gen === liveGen) st.textContent = st.textContent.replace(/ · (checking|live check).*$/, "") + liveText();
+}
+
+// ------------------------------------------------------------------ page: one job
+async function pageJob(id) {
+  if (jobsData === undefined) jobsData = await api("jobs");
+  const j = jobsData.results && jobsData.results.jobs.find(x => x.id === id);
+  view.append(backBtn("Back to jobs", "/jobs"));
+  if (!j) {
+    view.append(h("div", { class: "card empty" }, h("h2", { text: "This job is no longer in your list" }),
+      h("p", { class: "muted", text: "It may have expired, or you ran a new search." }),
+      h("a", { class: "btn", href: "/jobs", "data-link": true }, "See all jobs")));
+    return;
+  }
+  const post = safeUrl(j.post_url), apply = safeUrl(j.apply_url) || post;
+  const live = j.live === "live" ? ["live-ok", "✓ Post page checked: live"] :
+    !j.live ? ["live-u", "Not checked yet"] : ["live-u", j.live[0].toUpperCase() + j.live.slice(1)];
+  const fact = (label, value, cls) => value ? h("div", null, h("span", { text: label }), h("b", { class: cls || null, text: value })) : "";
+  view.append(h("article", { class: "card" },
+    h("div", { class: "spread" }, h("h1", { text: j.title }),
+      h("div", { class: "score", title: "How well this job matches your CV (0–100)" }, String(j.score), h("small", { text: "match" }))),
+    h("div", { class: "tags" },
+      j.is_new ? h("span", { class: "tag t-new", text: "NEW" }) : "",
+      TAGS[j.where_kind] ? h("span", { class: "tag " + TAGS[j.where_kind][0], text: TAGS[j.where_kind][1] }) : ""),
+    h("div", { class: "facts" },
+      fact("Company", j.company || "Not stated"), fact("Where", j.where), fact("Posted", fmtDate(j.posted_at)),
+      fact("Apply by", fmtDate(j.deadline)), fact("Salary", j.salary), fact("Type", j.job_type),
+      fact("Employer location", j.hq), fact("Source", [j.source, ...(j.also_on || [])].join(", ")),
+      fact("Status", live[1], live[0])),
+    h("div", { class: "actions" },
+      apply ? h("a", { class: "btn big", href: apply, target: "_blank", rel: "noopener noreferrer" }, apply !== post ? "Apply ↗" : "Apply on the job post ↗") : "",
+      post && apply !== post ? h("a", { class: "btn ghost big", href: post, target: "_blank", rel: "noopener noreferrer" }, "View job post ↗") : ""),
+    j.matched && j.matched.length ? h("p", { class: "small muted" }, h("b", { text: "Why it matches you: " }), j.matched.join(", ")) : "",
+    j.where_kind === "remote_other" || j.where_kind === "remote_unclear"
+      ? msgBox("Check the description for location rules before applying – the employer may prefer candidates from certain countries.", "warn") : "",
+  ), h("div", { class: "card" }, h("h2", { text: "Job description" }),
+    h("div", { class: "desc", text: j.description || "No description provided by the source – open the job post." })));
+}
+
+function pageNotFound() {
+  view.append(backBtn("Back", "/jobs"), h("div", { class: "card empty" }, h("h2", { text: "Page not found" }),
+    h("a", { class: "btn", href: "/jobs", "data-link": true }, "Go to my jobs")));
+}
+
+render(true);
+})();
