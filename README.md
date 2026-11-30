@@ -18,12 +18,28 @@ A free web app: people sign in with Google, upload their CV, and get a private l
 
 ## How user data is protected
 
-- Each user is identified **only from their session cookie** (`HttpOnly`, `Secure`, `SameSite=Lax`), never from anything the browser sends. No endpoint accepts a user id, so one user can't ask for another user's CV or jobs.
-- CVs, preferences, job lists and sessions are **encrypted** (Fernet / AES) with a key derived from `APP_SECRET` before they are stored. Even someone with database access can't read them without that secret.
-- Sessions last 7 days. Logout deletes the session from the database straight away, so a copied cookie stops working.
-- Requests that change data must come from the app itself (custom header + Origin check), which blocks cross-site request forgery.
-- The live check only opens job posts from the user's own job list, never arbitrary URLs.
-- Users can download or remove their CV, and delete their whole account and data from **Preferences**.
+Every API request first passes through the security middleware (`chakridao/middleware.py`):
+
+- **Sign-in guard:** every route except `config`, `auth` and `me` needs a valid session. The user is identified **only from the session cookie** (`HttpOnly`, `Secure`, `SameSite=Lax`, `__Host-` prefix), never from anything the browser sends, so one user can't reach another user's data.
+- **Signed session tokens:** forged or edited cookies are rejected before any database lookup. Sessions last 7 days, and logout deletes them on the server straight away.
+- **CSRF protection:** requests that change data need the app's own `X-CD` header, a matching `Origin`, a same-origin `Sec-Fetch-Site`, and a JSON body.
+- **No CORS:** other websites can't call the API.
+- **Limits:** a per-IP rate limit for all routes, kept generous because mobile carriers share IPs. Per-account limits for sign-in, uploads, searches and page checks. A 4.4 MB request-size cap.
+- **Hardened responses:** security headers (CSP, HSTS, no framing, no sniffing), and API answers are never cached.
+- **No leaks:** errors never show stack traces. Logs carry only a request id, the route, the status, the time and a hashed IP (no emails or tokens).
+- **Encryption at rest:** CVs, preferences, job lists and sessions are encrypted (Fernet/AES) with a key derived from `APP_SECRET`.
+- **Safe page checks:** the live check only opens job posts from the user's own list.
+
+## CV backups
+
+Every CV a user uploads is kept as an encrypted version in their account. It's their personal backup history (`u:<user>:cvversions` plus one `u:<user>:cvv:<n>` entry per file).
+
+- **Replace CV** adds a new version. Uploading the same file again reuses the stored copy.
+- **Remove** only stops using the current CV. Every version stays and can be restored from **My CV → CV history**.
+- Any version can be downloaded or made the current CV again.
+- Up to 100 versions per user.
+- CVs uploaded before versioning existed are moved into the history automatically.
+- Only **Delete my account** removes the history, and only when the user asks for it.
 
 ## Project layout
 
@@ -32,7 +48,8 @@ A free web app: people sign in with Google, upload their CV, and get a private l
 | `public/` | The front end: `index.html`, `app.js` (pages and routing), `app.css` |
 | `api/index.py` | The Vercel entrypoint: one Python function serving every `/api/...` route |
 | `chakridao/wsgi.py` | The WSGI app behind it (routes the API, can also serve the pages) |
-| `chakridao/web.py` | All API logic: sign-in, sessions, CV, preferences, jobs |
+| `chakridao/middleware.py` | Security middleware: sign-in guard, CSRF, rate limits, headers, logging |
+| `chakridao/web.py` | All API logic: sign-in, CV + backups, preferences, jobs |
 | `chakridao/store.py` | Storage: Upstash Redis on Vercel, a local JSON file in development |
 | `chakridao/security.py` | Encryption, session tokens, user ids |
 | `chakridao/` (rest) | The job-search engine: CV reading, sources, filters, live check |
@@ -66,6 +83,7 @@ You need three things: a **Google OAuth client** (for sign-in), an **Upstash Red
 | `JSEARCH_API_KEY` | *Optional.* RapidAPI key for JSearch (adds LinkedIn, Indeed, bdjobs…), shared by all users |
 | `JSEARCH_REQUESTS_PER_SEARCH` | *Optional.* JSearch calls per search with the shared key (default 4) |
 | `RELIEFWEB_APPNAME` | *Optional.* Adds UN / NGO jobs |
+| `ALLOWED_HOSTS` | *Optional.* Comma-separated host names the API answers for, e.g. `chakri-dao.vercel.app,chakridao.com`. Other hosts are refused. |
 
 4. **Deploy** (or **Redeploy** after adding variables). Then add the final `https://…vercel.app` address to the Google client's Authorized JavaScript origins if you haven't already.
 

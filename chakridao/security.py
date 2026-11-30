@@ -13,6 +13,7 @@ import json
 import os
 import secrets
 import threading
+import time
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -79,7 +80,21 @@ def user_id(google_sub: str) -> str:
 
 
 def new_token() -> str:
-    return secrets.token_urlsafe(32)
+    """Session token: random part + issue time + signature. Forged or altered tokens are rejected
+    before any database lookup."""
+    rand = secrets.token_urlsafe(32)
+    ts = str(int(time.time()))
+    sig = hmac.new(_derive("session-v1"), f"{rand}.{ts}".encode(), hashlib.sha256).hexdigest()[:32]
+    return f"{rand}.{ts}.{sig}"
+
+
+def check_token(token: str) -> int | None:
+    """Return the token's issue time if the signature is valid, else None."""
+    parts = token.split(".")
+    if len(parts) != 3 or not parts[1].isdigit():
+        return None
+    good = hmac.new(_derive("session-v1"), f"{parts[0]}.{parts[1]}".encode(), hashlib.sha256).hexdigest()[:32]
+    return int(parts[1]) if hmac.compare_digest(good, parts[2]) else None
 
 
 def token_hash(token: str) -> str:

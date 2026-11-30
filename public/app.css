@@ -126,3 +126,8 @@ details summary{cursor:pointer;color:var(--acc);font-size:14px}
 
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 18px;border-radius:10px;font-size:14px;z-index:20;max-width:calc(100% - 32px);box-shadow:0 6px 24px rgba(0,0,0,.2)}
 footer.foot{color:var(--mute);font-size:12.5px;border-top:1px solid var(--line);margin-top:40px;padding-top:16px}
+.versions{list-style:none;margin:8px 0 0;padding:0}
+.versions li{display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;padding:10px 0;border-top:1px solid var(--line)}
+.versions .t{min-width:0;flex:1 1 240px;overflow-wrap:anywhere}
+.versions .tag{margin-left:8px}
+.brand{padding:4px 0}

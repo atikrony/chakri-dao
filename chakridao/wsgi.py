@@ -41,14 +41,17 @@ def _api(environ, start_response, route: str):
     if environ.get("CONTENT_TYPE"):
         headers["content-type"] = environ["CONTENT_TYPE"]
     if length > MAX_BODY:
-        body, status, ctype, extra = b'{"error": "The upload is too large."}', 413, "application/json", []
-    else:
-        raw = environ["wsgi.input"].read(length) if length > 0 else b""
-        path = environ.get("PATH_INFO", "/") + ("?" + environ["QUERY_STRING"] if environ.get("QUERY_STRING") else "")
-        resp = handle_raw(route, environ["REQUEST_METHOD"], path, headers, raw, environ.get("REMOTE_ADDR", ""))
-        body, status, ctype, extra = resp.encode(), resp.status, resp.content_type, resp.headers
-    start_response(_status(status), [("Content-Type", ctype), ("Content-Length", str(len(body))),
-                                     ("Cache-Control", "no-store"), *extra, *SECURITY_HEADERS])
+        body = b'{"error": "The upload is too large."}'
+        start_response(_status(413), [("Content-Type", "application/json"), ("Content-Length", str(len(body))),
+                                      ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff")])
+        return [body]
+    raw = environ["wsgi.input"].read(length) if length > 0 else b""
+    path = environ.get("PATH_INFO", "/") + ("?" + environ["QUERY_STRING"] if environ.get("QUERY_STRING") else "")
+    resp = handle_raw(route, environ["REQUEST_METHOD"], path, headers, raw, environ.get("REMOTE_ADDR", ""))
+    body = resp.encode()
+    # resp.headers already carries the security headers added by middleware.harden()
+    start_response(_status(resp.status), [("Content-Type", resp.content_type), ("Content-Length", str(len(body))),
+                                          *resp.headers])
     return [body]
 
 
@@ -58,6 +61,9 @@ def _static(environ, start_response, path: str):
         return [b"Method not allowed"]
     target = (PUBLIC / path.lstrip("/")).resolve()
     if not (target.is_file() and PUBLIC in target.parents):
+        if "." in path.rsplit("/", 1)[-1]:  # a missing file (e.g. /favicon.ico): real 404, not the app page
+            start_response(_status(404), [("Content-Type", "text/plain"), *SECURITY_HEADERS])
+            return [b"Not found"]
         target = PUBLIC / "index.html"  # single-page app: /jobs, /cv … all load index.html
     data = target.read_bytes()
     ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"

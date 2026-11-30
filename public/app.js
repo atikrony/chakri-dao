@@ -101,7 +101,7 @@ document.addEventListener("click", e => {
   e.preventDefault(); go(a.getAttribute("href"));
 });
 
-let renderSeq = 0;
+let renderSeq = 0, booted = false;
 async function render(isNew) {
   const seq = ++renderSeq;
   const path = location.pathname.replace(/\/+$/, "") || "/";
@@ -130,7 +130,10 @@ async function render(isNew) {
   try { await page(seq); } catch (e) { if (e.status !== 401 && seq === renderSeq) { view.textContent = ""; view.append(msgBox(e.message)); } }
   if (seq !== renderSeq) return;
   scrollTo(0, isNew ? 0 : (scrolls[idx] || 0));
-  if (isNew) view.focus({ preventScroll: true });
+  // move keyboard focus to the new page's content – but not on the very first load,
+  // so the first Tab still reaches "Skip to content"
+  if (isNew && booted) view.focus({ preventScroll: true });
+  booted = true;
 }
 const stale = seq => seq !== renderSeq;
 
@@ -265,6 +268,30 @@ async function pageCv(seq) {
     } catch (e) { status.textContent = ""; status.append(msgBox(e.message)); }
   }
 
+  // every CV ever uploaded is kept as a backup; any of them can be downloaded or restored
+  const versionsCard = () => {
+    const list = cvData.versions || [];
+    if (!list.length) return "";
+    return h("div", { class: "card" },
+      h("h2", { text: "CV history" }),
+      h("p", { class: "small muted", text: "Every CV you upload is kept safely (encrypted) in your account. Download or restore any version." }),
+      h("ul", { class: "versions" }, list.map(v => h("li", null,
+        h("div", { class: "t" }, h("b", { text: v.filename }), v.current ? h("span", { class: "tag t-live", text: "In use" }) : "",
+          h("div", { class: "small muted", text: `Version ${v.version} · uploaded ${fmtDate(v.uploaded_at)} · ${kb(v.size)}` })),
+        h("div", { class: "row" },
+          h("a", { class: "btn small ghost", href: "/api/cvfile?v=" + v.version, download: v.filename }, "Download"),
+          v.current ? "" : h("button", { class: "btn small", type: "button", onclick: async e => {
+            e.target.disabled = true;
+            try {
+              cvData = await api("cv", { method: "POST", body: { action: "restore", version: v.version } });
+              me.has_cv = true;
+              if (jobsData && jobsData.results) jobsData.stale = true;
+              flash = `Version ${v.version} (${v.filename}) is now your CV. Your next search will use it.`;
+              render(false);
+            } catch (x) { e.target.disabled = false; toast(x.message); }
+          } }, "Use this version"))))));
+  };
+
   if (!cvData.cv) {
     const drop = h("label", { class: "drop", tabindex: "0", onkeydown: e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fileInput.click(); } } },
       h("strong", { text: "Drop your CV here or click to choose" }), h("span", { class: "small muted", text: "PDF, DOCX or TXT · up to 3 MB" }));
@@ -273,7 +300,7 @@ async function pageCv(seq) {
     ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
     drop.addEventListener("drop", e => { const f = e.dataTransfer.files[0]; if (f) upload(f); });
     view.append(h("p", { class: "muted", text: "Upload your CV to get started. You can replace it any time – every new search reads your latest CV." }),
-      h("div", { class: "card" }, drop));
+      h("div", { class: "card" }, drop), versionsCard());
     return;
   }
 
@@ -286,8 +313,8 @@ async function pageCv(seq) {
       h("button", { class: "btn", type: "button", onclick: () => fileInput.click() }, "Replace CV"),
       h("a", { class: "btn ghost", href: "/api/cvfile", download: c.filename }, "Download"),
       h("button", { class: "btn danger", type: "button", onclick: async () => {
-        if (!confirm("Remove your CV? Your current job list will also be cleared.")) return;
-        try { cvData = await api("cv", { method: "DELETE" }); me.has_cv = false; jobsData = undefined; toast("CV removed"); render(false); }
+        if (!confirm("Stop using this CV? It stays saved in your CV history and you can restore it any time. Your current job list will be cleared.")) return;
+        try { cvData = await api("cv", { method: "DELETE" }); me.has_cv = false; jobsData = undefined; toast("CV removed – it's still in your CV history"); render(false); }
         catch (e) { status.textContent = ""; status.append(msgBox(e.message)); }
       } }, "Remove")),
     h("p", { class: "small muted", style: "margin:12px 0 0", text: "Each time you search, your latest CV is read again, so any changes are included automatically." })));
@@ -331,7 +358,8 @@ async function pageCv(seq) {
   if (removed) card.append(h("p", { class: "small muted", style: "margin:14px 0 0" }, `You removed ${removed} item${removed > 1 ? "s" : ""}. `,
     h("button", { class: "linkbtn", type: "button", onclick: () => saveEdits({ exclude_titles: [], exclude_skills: [] }) }, "Restore them")));
   view.append(card,
-    h("div", { class: "row" }, h("button", { class: "btn big", type: "button", onclick: () => { runAfterOpen = true; go("/jobs"); } }, "Find jobs with this CV")));
+    h("div", { class: "row" }, h("button", { class: "btn big", type: "button", onclick: () => { runAfterOpen = true; go("/jobs"); } }, "Find jobs with this CV")),
+    versionsCard());
 }
 
 // ------------------------------------------------------------------ page: preferences
@@ -378,7 +406,7 @@ async function pagePrefs(seq) {
   const danger = h("div", { class: "card" }, h("h2", { text: "Your account" }),
     h("p", { class: "small muted" }, "Signed in as ", h("b", { text: me.user.email }), ". Only you can see your CV, preferences and job lists."),
     h("button", { class: "btn danger", type: "button", onclick: async () => {
-      if (!confirm("Delete your account? Your CV, preferences and job lists will be permanently deleted.")) return;
+      if (!confirm("Delete your account? Your CV and every saved CV version, your preferences and job lists will be permanently deleted. This cannot be undone.")) return;
       try { await api("account", { method: "DELETE" }); } catch (x) { return toast(x.message); }
       clearState(); location.replace("/");
     } }, "Delete my account and data"));
