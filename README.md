@@ -145,6 +145,6 @@ bdjobs.com and skill.jobs forbid automated access in their robots.txt, so they a
 
 ## Good to know
 
-- **"Active in … feed (page check not possible)"**: some sites block automated page checks. Their feeds only list active jobs, so these jobs are kept and labelled honestly.
+- **"Active in … feed"**: some sites block automated page checks. Their feeds only list active jobs, so these jobs are kept and labelled with the feed they are still listed in.
 - **We Work Remotely** only shows the employer's apply link to signed-in users.
 - **"Remote · verify region"**: the post doesn't say which countries it accepts. Read the description before applying.

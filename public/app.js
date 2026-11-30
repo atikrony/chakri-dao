@@ -4,7 +4,9 @@
 
 // ------------------------------------------------------------------ helpers
 const $ = id => document.getElementById(id);
-const view = $("view");
+const main = $("view");
+// Pages are built into a detached element and swapped in all at once (no blank frame = no flicker).
+let view = main;
 
 /** h("div", {class: "x", onclick: fn}, child, "text", ...) – builds DOM safely (text is never parsed as HTML). */
 function h(tag, attrs, ...kids) {
@@ -45,14 +47,34 @@ let cfg = null;    // /api/config
 let jobsData;      // /api/jobs response
 let cvData;        // /api/cv response
 let prefs;         // /api/prefs response
-let listFilter = { q: "", kind: "all", limit: 30 };
+let applied;       // /api/applied response
+const NEW_FILTER = () => ({ q: "", kind: "all", sort: "score", limit: 30 });
+let listFilter = NEW_FILTER();
 let searching = false, liveGen = 0;
 let flash = "";    // message to show on the next page
 
 function clearState() {
-  me = null; jobsData = cvData = prefs = undefined; liveGen++; searching = false;
-  listFilter = { q: "", kind: "all", limit: 30 };
+  me = null; jobsData = cvData = prefs = applied = undefined; liveGen++; searching = false;
+  listFilter = NEW_FILTER();
 }
+
+// ------------------------------------------------------------------ theme: Auto (follows the system) → Light → Dark
+const THEMES = { auto: "◐ Auto", light: "☀ Light", dark: "☾ Dark" };
+function currentTheme() { const t = document.documentElement.dataset.theme; return t === "light" || t === "dark" ? t : "auto"; }
+function showTheme() {
+  const t = currentTheme();
+  $("themebtn").textContent = THEMES[t];
+  $("themebtn").setAttribute("aria-label", `Theme: ${t}. Click to change.`);
+  $("themebtn").title = "Change theme (Auto follows your device)";
+}
+$("themebtn").addEventListener("click", () => {
+  const order = ["auto", "light", "dark"];
+  const t = order[(order.indexOf(currentTheme()) + 1) % 3];
+  if (t === "auto") delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  try { t === "auto" ? localStorage.removeItem("cd-theme") : localStorage.setItem("cd-theme", t); } catch {}
+  showTheme();
+});
+showTheme();
 
 // ------------------------------------------------------------------ API
 class HttpError extends Error { constructor(status, message) { super(message); this.status = status; } }
@@ -92,9 +114,9 @@ function go(path, { replace = false } = {}) {
 function back(fallback) {
   if (idx > 0) history.back(); else go(fallback, { replace: true });
 }
-addEventListener("popstate", e => { scrolls[idx] = scrollY; idx = (e.state && e.state.idx) || 0; render(false); });
-// after logout, a page restored from the back/forward cache must be re-checked with the server
-addEventListener("pageshow", e => { if (e.persisted) location.reload(); });
+addEventListener("popstate", e => { scrolls[idx] = scrollY; idx = (e.state && e.state.idx) || 0; render(false, true); });
+// a page restored from the back/forward cache is re-checked with the server (without a full reload flash)
+addEventListener("pageshow", e => { if (e.persisted) { clearState(); me = undefined; render(false); } });
 document.addEventListener("click", e => {
   const a = e.target.closest("a[data-link]");
   if (!a || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -102,8 +124,11 @@ document.addEventListener("click", e => {
 });
 
 let renderSeq = 0, booted = false;
-async function render(isNew) {
+/** isNew: a new page (scroll to top). fromPop: browser Back/Forward (restore that page's scroll).
+ *  Otherwise the same page is refreshed after an action, so the scroll position stays where it is. */
+async function render(isNew, fromPop = false) {
   const seq = ++renderSeq;
+  const keepY = scrollY;
   const path = location.pathname.replace(/\/+$/, "") || "/";
   if (me === undefined) {
     try { const d = await api("me"); me = d.user ? d : null; }
@@ -122,16 +147,20 @@ async function render(isNew) {
     flash = flash || "Please sign in to continue.";
     return go("/", { replace: true });
   } else if (path === "/jobs") page = pageJobs;
-  else if (/^\/jobs\/[a-f0-9]{12}$/.test(path)) page = () => pageJob(path.slice(6));
+  else if (path === "/applied") page = pageApplied;
+  else if (/^\/jobs\/[a-f0-9]{12}$/.test(path)) page = seq => pageJob(path.slice(6), seq);
   else if (path === "/cv") page = pageCv;
   else if (path === "/preferences") page = pagePrefs;
   else if (path === "/admin" && me.is_admin) page = pageAdmin;
-  else if (/^\/admin\/[a-f0-9]{32}$/.test(path) && me.is_admin) page = () => pageAdminUser(path.slice(7));
+  else if (/^\/admin\/[a-f0-9]{32}$/.test(path) && me.is_admin) page = seq => pageAdminUser(path.slice(7), seq);
   else page = pageNotFound;
-  view.textContent = "";
-  try { await page(seq); } catch (e) { if (e.status !== 401 && seq === renderSeq) { view.textContent = ""; view.append(msgBox(e.message)); } }
-  if (seq !== renderSeq) return;
-  scrollTo(0, isNew ? 0 : (scrolls[idx] || 0));
+  const next = document.createElement("div");
+  view = next;  // the page builds here, off screen, while the old page stays visible
+  try { await page(seq); } catch (e) { if (e.status !== 401 && seq === renderSeq) { next.textContent = ""; next.append(msgBox(e.message)); } }
+  if (seq !== renderSeq) return;  // a newer render took over; it owns `view` now
+  view = main;
+  main.replaceChildren(...next.childNodes);
+  scrollTo(0, isNew ? 0 : fromPop ? (scrolls[idx] || 0) : keepY);
   // move keyboard focus to the new page's content – but not on the very first load,
   // so the first Tab still reaches "Skip to content"
   if (isNew && booted) view.focus({ preventScroll: true });
@@ -146,7 +175,7 @@ function updateHeader(path) {
   document.querySelector(".brand").setAttribute("href", inApp ? "/jobs" : "/");
   for (const a of $("nav").querySelectorAll("a")) {
     const href = a.getAttribute("href");
-    const on = path === href || ((href === "/jobs" || href === "/admin") && path.startsWith(href + "/"));
+    const on = path === href || ((href === "/jobs" || href === "/admin") && path.startsWith(href + "/")) || (href === "/jobs" && path === "/applied");
     on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current");
   }
   if (inApp) {
@@ -154,13 +183,14 @@ function updateHeader(path) {
     const pic = safeUrl(me.user.picture);
     $("avatar").hidden = !pic; if (pic) $("avatar").src = pic;
   }
-  const titles = { "/": "Sign in", "/jobs": "Jobs for you", "/cv": "My CV", "/preferences": "Preferences", "/admin": "Users" };
+  const titles = { "/": "Sign in", "/jobs": "Jobs for you", "/cv": "My CV", "/preferences": "Preferences", "/admin": "Users", "/applied": "Applied jobs" };
   document.title = (titles[path] || (path.startsWith("/jobs/") ? "Job details" : path.startsWith("/admin/") ? "User" : "Chakri Dao")) + " · Chakri Dao";
 }
 
 function showFatal(text) {
-  view.textContent = "";
-  view.append(h("div", { class: "card empty" }, h("h2", { text: "Something went wrong" }), h("p", { class: "muted", text }),
+  view = main;
+  main.textContent = "";
+  main.append(h("div", { class: "card empty" }, h("h2", { text: "Something went wrong" }), h("p", { class: "muted", text }),
     h("button", { class: "btn", type: "button", onclick: () => location.reload() }, "Try again")));
 }
 
@@ -434,12 +464,13 @@ async function pageJobs(seq) {
   }
   if (jobsData === undefined) jobsData = await api("jobs");
   if (stale(seq)) return;
-  if (runAfterOpen) { runAfterOpen = false; return runSearch(); }
+  if (runAfterOpen) { runAfterOpen = false; runSearch(); return; }  // not awaited: the search screen shows at once
   if (searching) return showSearching();
 
   const res = jobsData.results;
   view.append(h("div", { class: "spread" }, h("h1", { text: "Jobs for you" }),
-    h("button", { class: "btn", type: "button", onclick: runSearch }, res ? "Find new jobs" : "Find jobs")), takeFlash() || "");
+    h("button", { class: "btn", type: "button", onclick: runSearch }, res ? "Find new jobs" : "Find jobs")),
+    jobTabs("/jobs", res ? res.jobs.length : 0), takeFlash() || "");
   if (!res) {
     view.append(h("div", { class: "card empty" }, h("h2", { text: "No job list yet" }),
       h("p", { class: "muted", text: "Click Find jobs. It takes about 15–40 seconds to search all job sites." }),
@@ -454,9 +485,11 @@ async function pageJobs(seq) {
   const q = h("input", { type: "search", placeholder: "Search title, company, skill…", "aria-label": "Search jobs", value: listFilter.q });
   const kind = h("select", { "aria-label": "Show" }, [["all", "All jobs"], ["bd", "Open to Bangladesh"], ["bangladesh", "Bangladesh office"], ["new", "New since last time"]]
     .map(([v, t]) => h("option", { value: v, selected: v === listFilter.kind }, t)));
+  const sort = h("select", { "aria-label": "Sort by" }, Object.entries(SORTS)
+    .map(([v, [t]]) => h("option", { value: v, selected: v === listFilter.sort }, t)));
   const list = h("ul", { class: "jobs" }), status = h("div", { class: "status", id: "livestatus", "aria-live": "polite" });
   const more = h("button", { class: "btn ghost more", type: "button" });
-  view.append(h("div", { class: "toolbar" }, q, kind), status, list, more);
+  view.append(h("div", { class: "toolbar" }, q, kind, sort), status, list, more);
 
   const draw = () => {
     const s = listFilter.q.toLowerCase().trim();
@@ -466,10 +499,11 @@ async function pageJobs(seq) {
       if (listFilter.kind === "new" && !j.is_new) return false;
       return !s || [j.title, j.company, j.where, (j.matched || []).join(" "), j.description].join(" ").toLowerCase().includes(s);
     });
+    vis.sort((SORTS[listFilter.sort] || SORTS.score)[1]);
     list.textContent = "";
     if (!vis.length) list.append(h("li", { class: "card empty muted" }, res.jobs.length ? "No jobs match this search." :
       "No matching live jobs right now. Try adding more job titles on My CV, or “Broad” matching in Preferences."));
-    vis.slice(0, listFilter.limit).forEach(j => list.append(h("li", null, jobRow(j))));
+    vis.slice(0, listFilter.limit).forEach(j => list.append(jobItem(j, draw)));
     more.hidden = vis.length <= listFilter.limit;
     more.textContent = `Show more (${vis.length - listFilter.limit} more)`;
     status.textContent = `${vis.length} job${vis.length === 1 ? "" : "s"}` + liveText();
@@ -477,9 +511,51 @@ async function pageJobs(seq) {
   let t;
   q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(() => { listFilter.q = q.value; listFilter.limit = 30; draw(); }, 150); });
   kind.addEventListener("change", () => { listFilter.kind = kind.value; listFilter.limit = 30; draw(); });
+  sort.addEventListener("change", () => { listFilter.sort = sort.value; listFilter.limit = 30; draw(); });
   more.addEventListener("click", () => { listFilter.limit += 30; draw(); });
   draw();
   startLiveCheck();
+}
+
+// ------------------------------------------------------------------ sorting, tabs and the "applied" tick
+const time = s => { const t = s ? new Date(s).getTime() : NaN; return isNaN(t) ? null : t; };
+const byNullsLast = (a, b, dir) => a === null ? (b === null ? 0 : 1) : b === null ? -1 : dir * (a - b);
+const SORTS = {
+  score: ["Sort: best match", (a, b) => b.score - a.score],
+  newest: ["Sort: newest first", (a, b) => byNullsLast(time(a.posted_at), time(b.posted_at), -1) || b.score - a.score],
+  deadline: ["Sort: apply-by date (soonest)", (a, b) => byNullsLast(time(a.deadline || a.expires_at), time(b.deadline || b.expires_at), 1) || b.score - a.score],
+  company: ["Sort: company A–Z", (a, b) => (a.company || "￿").localeCompare(b.company || "￿") || b.score - a.score],
+};
+
+function jobTabs(active, nJobs) {
+  const nApplied = applied ? applied.jobs.length : (jobsData && jobsData.applied_count) || 0;
+  const tab = (href, label, n) => h("a", { href, "data-link": true, "aria-current": href === active ? "page" : null }, label, h("span", { class: "n", text: String(n) }));
+  return h("nav", { class: "tabs", "aria-label": "Job lists" }, tab("/jobs", "Matches", nJobs), tab("/applied", "Applied", nApplied));
+}
+
+/** Mark a job as applied: it leaves the search list for good and moves to the Applied tab. */
+async function markApplied(j) {
+  const out = await api("applied", { method: "POST", body: { action: "add", id: j.id } });
+  const res = jobsData && jobsData.results;
+  if (res) res.jobs = res.jobs.filter(x => x.id !== j.id);
+  if (jobsData) jobsData.applied_count = out.applied_count;
+  applied = undefined;  // reload the Applied tab next time it opens
+  for (const n of document.querySelectorAll(".tabs .n")) n.textContent = n.parentElement.getAttribute("href") === "/applied" ? out.applied_count : (res ? res.jobs.length : 0);
+}
+
+function jobItem(j, redraw) {
+  const li = h("li", { class: "jobli" }, jobRow(j));
+  li.append(h("button", { class: "tick", type: "button", title: "Mark as applied", "aria-label": "Mark " + j.title + " as applied",
+    onclick: async e => {
+      const b = e.currentTarget; b.disabled = true;
+      try {
+        await markApplied(j);
+        li.classList.add("leaving");
+        setTimeout(() => { li.remove(); redraw && redraw(); }, 260);
+        toast("Moved to Applied");
+      } catch (x) { b.disabled = false; toast(x.message); }
+    } }, "✓", h("small", { text: "Applied" })));
+  return li;
 }
 
 function jobRow(j) {
@@ -513,8 +589,8 @@ async function runSearch() {
   if (location.pathname === "/jobs") showSearching();
   try {
     jobsData = await api("jobs", { method: "POST" });
-    listFilter = { q: "", kind: "all", limit: 30 };
-    const n = jobsData.results.jobs.length, nNew = jobsData.results.jobs.filter(j => j.is_new).length;
+    listFilter = { ...NEW_FILTER(), sort: listFilter.sort };
+    const n =jobsData.results.jobs.length, nNew = jobsData.results.jobs.filter(j => j.is_new).length;
     flash = n ? `Found ${n} matching job${n > 1 ? "s" : ""}${nNew ? ` (${nNew} new)` : ""}.` : "";
   } catch (e) {
     if (e.status === 401) { searching = false; return; }
@@ -571,16 +647,24 @@ async function startLiveCheck() {
 }
 
 // ------------------------------------------------------------------ page: one job
-async function pageJob(id) {
+async function pageJob(id, seq) {
   if (jobsData === undefined) jobsData = await api("jobs");
+  if (stale(seq)) return;
   const j = jobsData.results && jobsData.results.jobs.find(x => x.id === id);
   view.append(backBtn("Back to jobs", "/jobs"));
   if (!j) {
     view.append(h("div", { class: "card empty" }, h("h2", { text: "This job is no longer in your list" }),
-      h("p", { class: "muted", text: "It may have expired, or you ran a new search." }),
-      h("a", { class: "btn", href: "/jobs", "data-link": true }, "See all jobs")));
+      h("p", { class: "muted", text: "It may have expired, you marked it as applied, or you ran a new search." }),
+      h("div", { class: "row", style: "justify-content:center" },
+        h("a", { class: "btn", href: "/jobs", "data-link": true }, "See all jobs"),
+        h("a", { class: "btn ghost", href: "/applied", "data-link": true }, "Applied jobs"))));
     return;
   }
+  const appliedBtn = h("button", { class: "btn ghost big", type: "button", onclick: async () => {
+    appliedBtn.disabled = true;
+    try { await markApplied(j); flash = `“${j.title}” moved to Applied.`; go("/applied", { replace: true }); }
+    catch (x) { appliedBtn.disabled = false; toast(x.message); }
+  } }, "✓ Mark as applied");
   const post = safeUrl(j.post_url), apply = safeUrl(j.apply_url) || post;
   const live = j.live === "live" ? ["live-ok", "✓ Post page checked: live"] :
     !j.live ? ["live-u", "Not checked yet"] : ["live-u", j.live[0].toUpperCase() + j.live.slice(1)];
@@ -598,12 +682,51 @@ async function pageJob(id) {
       fact("Status", live[1], live[0])),
     h("div", { class: "actions" },
       apply ? h("a", { class: "btn big", href: apply, target: "_blank", rel: "noopener noreferrer" }, apply !== post ? "Apply ↗" : "Apply on the job post ↗") : "",
-      post && apply !== post ? h("a", { class: "btn ghost big", href: post, target: "_blank", rel: "noopener noreferrer" }, "View job post ↗") : ""),
+      post && apply !== post ? h("a", { class: "btn ghost big", href: post, target: "_blank", rel: "noopener noreferrer" }, "View job post ↗") : "",
+      appliedBtn),
     j.matched && j.matched.length ? h("p", { class: "small muted" }, h("b", { text: "Why it matches you: " }), j.matched.join(", ")) : "",
     j.where_kind === "remote_other" || j.where_kind === "remote_unclear"
       ? msgBox("Check the description for location rules before applying – the employer may prefer candidates from certain countries.", "warn") : "",
   ), h("div", { class: "card" }, h("h2", { text: "Job description" }),
     h("div", { class: "desc", text: j.description || "No description provided by the source – open the job post." })));
+}
+
+// ------------------------------------------------------------------ page: applied jobs
+async function pageApplied(seq) {
+  if (!applied) applied = await api("applied");
+  if (jobsData === undefined && me.has_cv) jobsData = await api("jobs");
+  if (stale(seq)) return;
+  const nJobs = jobsData && jobsData.results ? jobsData.results.jobs.length : 0;
+  view.append(h("h1", { text: "Jobs for you" }), jobTabs("/applied", nJobs), takeFlash() || "");
+  if (!applied.jobs.length) {
+    view.append(h("div", { class: "card empty" }, h("h2", { text: "No applied jobs yet" }),
+      h("p", { class: "muted", text: "Tap ✓ next to a job after you apply. It moves here and won't show up in your searches again." }),
+      h("a", { class: "btn", href: "/jobs", "data-link": true }, "Go to my matches")));
+    return;
+  }
+  view.append(h("p", { class: "small muted", text: `${applied.jobs.length} job${applied.jobs.length === 1 ? "" : "s"} you applied to. These are left out of every search.` }));
+  const list = h("ul", { class: "jobs" });
+  for (const j of applied.jobs) {
+    const post = safeUrl(j.post_url), apply = safeUrl(j.apply_url) || post;
+    const sub = [j.company || "Company not stated", j.where, "Applied " + fmtDate(j.applied_at)].filter(Boolean).join(" · ");
+    const undo = h("button", { class: "btn small ghost", type: "button", onclick: async () => {
+      undo.disabled = true;
+      try {
+        await api("applied", { method: "POST", body: { action: "remove", key: j.key } });
+        applied = undefined; jobsData = undefined;  // the job may come back into the current match list
+        toast("Moved back to your matches"); render(false);
+      } catch (x) { undo.disabled = false; toast(x.message); }
+    } }, "Not applied");
+    list.append(h("li", { class: "card applied-card" },
+      h("div", { class: "t" }, h("h3", { text: j.title }), h("div", { class: "small muted", text: sub }),
+        h("div", { class: "tags" }, h("span", { class: "tag t-applied", text: "✓ Applied" }),
+          TAGS[j.where_kind] ? h("span", { class: "tag " + TAGS[j.where_kind][0], text: TAGS[j.where_kind][1] }) : "")),
+      h("div", { class: "row" },
+        post ? h("a", { class: "btn small ghost", href: post, target: "_blank", rel: "noopener noreferrer" }, "Job post ↗") : "",
+        apply && apply !== post ? h("a", { class: "btn small ghost", href: apply, target: "_blank", rel: "noopener noreferrer" }, "Application ↗") : "",
+        undo)));
+  }
+  view.append(list);
 }
 
 // ------------------------------------------------------------------ page: admin (owner only; the server enforces it)
@@ -642,8 +765,9 @@ async function pageAdmin(seq) {
         h("tr", null, h("td", { text: `${fmtDate(a.at)} ${new Date(a.at).toLocaleTimeString()}` }), h("td", { text: a.action + (a.target ? " · " + a.target : "") })))))));
 }
 
-async function pageAdminUser(uid) {
+async function pageAdminUser(uid, seq) {
   const d = await api("admin-user?uid=" + uid);
+  if (stale(seq)) return;
   const a = d.account, p = d.prefs;
   const fact = (k, v) => v ? h("div", null, h("span", { text: k }), v) : "";
   const list = xs => xs && xs.length ? xs.join(", ") : "—";

@@ -14,6 +14,8 @@ body – so one user can never read or change another user's data. All user data
   GET    /api/prefs      preferences            PUT /api/prefs   change preferences
   GET    /api/jobs       your last job list     POST /api/jobs   run a new search (reads the latest CV)
   POST   /api/check      {ids: [...]} confirm those jobs' posts are still live
+  GET    /api/applied    jobs the user marked as applied
+  POST   /api/applied    {action: "add", id} | {action: "remove", key}
   DELETE /api/account    delete your account and all your data (including CV backups)
 """
 from __future__ import annotations
@@ -482,13 +484,64 @@ def put_prefs(req: Request) -> Response:
 
 
 # ------------------------------------------------------------------ endpoints: jobs
+_OLD_CHECK_NOTE = re.compile(r"\s*\(page check not possible[^)]*\)")
+
+
 def _jobs_view(uid: str, res: dict | None) -> dict:
     if not res:
-        return {"results": None}
+        return {"results": None, "applied_count": len(_applied(uid))}
     meta = _current_cv(uid) or {}
     p = _prefs(uid)
     stale = _when(res["ran_at"]) < max(_when(meta.get("uploaded_at", "")), _when(p.get("updated_at", "")))
-    return {"results": res, "stale": stale}
+    applied = _applied(uid)
+    jobs = []
+    for d in res["jobs"]:
+        if d["key"] in applied:
+            continue  # applied jobs live on the Applied tab, never in the search list
+        if d.get("live"):
+            d = {**d, "live": _OLD_CHECK_NOTE.sub("", d["live"])}  # lists saved before this note was dropped
+        jobs.append(d)
+    return {"results": {**res, "jobs": jobs}, "stale": stale, "applied_count": len(applied)}
+
+
+# ------------------------------------------------------------------ applied jobs
+# u:<uid>:applied -> encrypted {job key: snapshot of the job + applied_at}
+MAX_APPLIED = 2000
+_APPLIED_FIELDS = ("key", "id", "title", "company", "where", "where_kind", "post_url", "apply_url", "source",
+                   "score", "posted_at", "deadline", "salary")
+
+
+def _applied(uid: str) -> dict:
+    return load(uid, "applied", {})
+
+
+def get_applied(req: Request) -> Response:
+    jobs = sorted(_applied(uid_of(req)).values(), key=lambda d: d.get("applied_at", ""), reverse=True)
+    return Response(payload={"jobs": jobs})
+
+
+def post_applied(req: Request) -> Response:
+    """{action: "add", id} marks a job from the user's own list as applied; {action: "remove", key} undoes it."""
+    uid = uid_of(req)
+    limit("applied", uid, 600, 3600)
+    body = req.json()
+    applied = _applied(uid)
+    if body.get("action") == "add":
+        jid = str(body.get("id") or "")[:20]
+        res = load(uid, "results") or {}
+        d = next((x for x in res.get("jobs", []) if x["id"] == jid), None)
+        if not d:
+            raise ApiError(404, "That job is no longer in your list. Run a new search and try again.")
+        if d["key"] not in applied and len(applied) >= MAX_APPLIED:
+            raise ApiError(400, f"You can keep up to {MAX_APPLIED} applied jobs. Remove some old ones first.")
+        applied[d["key"]] = {**{k: d.get(k) for k in _APPLIED_FIELDS}, "applied_at": now_iso()}
+    elif body.get("action") == "remove":
+        if applied.pop(str(body.get("key") or ""), None) is None:
+            raise ApiError(404, "That job is not in your applied list.")
+    else:
+        raise ApiError(400, "Invalid request.")
+    save(uid, "applied", applied)
+    return Response(payload={"ok": True, "applied_count": len(applied)})
 
 
 def get_jobs(req: Request) -> Response:
@@ -516,6 +569,8 @@ def post_jobs(req: Request) -> Response:
     jobs = dedupe(raw)
     kept, dropped, _ = filter_jobs(jobs, prof, cfg)
     sort_jobs(kept)
+    applied = _applied(uid)
+    kept = [j for j in kept if j.key() not in applied]  # never show a job the user already applied to
 
     seen = load(uid, "seen", {})
     today = now_iso()[:10]
@@ -589,7 +644,7 @@ def delete_account(req: Request) -> Response:
     """Permanent, user-requested deletion: account, preferences, job lists and every CV version."""
     uid = uid_of(req)
     versions = load(uid, "cvversions", [])
-    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen", "sessions")]
+    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen", "sessions", "applied")]
     keys += [_key(uid, f"cvv:{v['version']}") for v in versions]
     # end every session of this account (other devices too), not only this browser's
     keys += ["sess:" + h for h in get_store().smembers(_key(uid, "sessions"))]
@@ -610,6 +665,7 @@ ROUTES = {
     ("prefs", "GET"): get_prefs, ("prefs", "PUT"): put_prefs,
     ("jobs", "GET"): get_jobs, ("jobs", "POST"): post_jobs,
     ("check", "POST"): post_check,
+    ("applied", "GET"): get_applied, ("applied", "POST"): post_applied,
     ("account", "DELETE"): delete_account,
 }
 from . import admin  # noqa: E402  (imported here: admin.py uses the helpers defined above)

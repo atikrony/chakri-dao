@@ -144,9 +144,8 @@ def check_live(jobs: list[Job], delay: float = 1.5, workers: int = 6, log=print,
         list(ex.map(lambda kv: run_host(*kv), by_host.items()))
 
     # Page could not be opened (site blocks bots, timeout...). The job is still in the source's
-    # live feed – these feeds drop expired jobs – so keep it, but say exactly what was verified.
+    # live feed – these feeds drop expired jobs – so keep it and say where it is still listed.
     for j in jobs:
         if j.live.startswith("unverified"):
-            why = j.live.split(":", 1)[1].strip() if ":" in j.live else "unknown"
             until = f" until {j.expires_at:%d %b %Y}" if j.expires_at else ""
-            j.live = f"active in {j.source} feed{until} (page check not possible: {why})"
+            j.live = f"active in {j.source} feed{until}"
