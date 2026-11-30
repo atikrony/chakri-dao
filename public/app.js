@@ -1,4 +1,4 @@
-/* Chakri Khuji – single-page app. Pages: / (sign in), /jobs, /jobs/<id>, /cv, /preferences */
+/* Chakri Dao – single-page app. Pages: / (sign in), /jobs, /jobs/<id>, /cv, /preferences */
 (() => {
 "use strict";
 
@@ -59,7 +59,7 @@ class HttpError extends Error { constructor(status, message) { super(message); t
 
 async function api(path, { method = "GET", body } = {}) {
   const opts = { method, credentials: "same-origin", headers: {} };
-  if (method !== "GET") opts.headers["X-CK"] = "1";
+  if (method !== "GET") opts.headers["X-CD"] = "1";
   if (body !== undefined) { opts.headers["Content-Type"] = "application/json"; opts.body = JSON.stringify(body); }
   let r;
   try { r = await fetch("/api/" + path, opts); }
@@ -148,7 +148,7 @@ function updateHeader(path) {
     $("avatar").hidden = !pic; if (pic) $("avatar").src = pic;
   }
   const titles = { "/": "Sign in", "/jobs": "Jobs for you", "/cv": "My CV", "/preferences": "Preferences" };
-  document.title = (titles[path] || (path.startsWith("/jobs/") ? "Job details" : "Chakri Khuji")) + " · Chakri Khuji";
+  document.title = (titles[path] || (path.startsWith("/jobs/") ? "Job details" : "Chakri Dao")) + " · Chakri Dao";
 }
 
 function showFatal(text) {

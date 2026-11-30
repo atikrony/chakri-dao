@@ -1,4 +1,4 @@
-"""Chakri Khuji (command line) – run with:  python -m chakrikhuji   (or double-click run.bat)
+"""Chakri Dao (command line) – run with:  python -m chakridao   (or double-click run.bat)
 
 The web version lives in api/ and public/ (see README.md).
 """
@@ -35,7 +35,7 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     except AttributeError:
         pass
-    ap = argparse.ArgumentParser(description="Chakri Khuji: find remote / Bangladesh jobs that match your CV.")
+    ap = argparse.ArgumentParser(description="Chakri Dao: find remote / Bangladesh jobs that match your CV.")
     ap.add_argument("--cv", help="path to a CV file (default: newest file in the cv folder)")
     ap.add_argument("--no-live-check", action="store_true", help="skip opening each job page (faster, less sure)")
     ap.add_argument("--max-age", type=int, help="only jobs posted within this many days")

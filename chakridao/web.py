@@ -1,4 +1,4 @@
-"""HTTP API for the Chakri Khuji web app (Vercel functions in api/ and dev_server.py both use this).
+"""HTTP API for the Chakri Dao web app (Vercel functions in api/ and dev_server.py both use this).
 
 Every endpoint except /api/config and /api/auth needs a signed-in user. The user is identified
 ONLY from the session cookie – never from anything in the request body – so one user can never
@@ -148,7 +148,7 @@ def limit(bucket: str, ident: str, n: int, window: int) -> None:
 
 # ------------------------------------------------------------------ sessions
 def cookie_name(req: Request) -> str:
-    return "__Host-ck_session" if req.secure else "ck_session"
+    return "__Host-cd_session" if req.secure else "cd_session"
 
 
 def _cookie(req: Request, value: str, max_age: int) -> tuple[str, str]:
@@ -547,7 +547,7 @@ def dispatch(route: str, req: Request) -> Response:
             raise ApiError(405 if route in ROUTE_NAMES else 404, "Not found.")
         if req.method not in ("GET", "HEAD"):
             # CSRF protection: browsers can't add this header cross-site without CORS (which we don't allow)
-            if req.headers.get("x-ck") != "1":
+            if req.headers.get("x-cd") != "1":
                 raise ApiError(403, "Invalid request.")
             origin = req.headers.get("origin")
             if origin and urlparse(origin).netloc != req.headers.get("host", ""):

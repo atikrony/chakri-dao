@@ -176,9 +176,9 @@ def write_html(jobs: list[Job], path: Path, *, profile, stats: dict, source_stat
     chips = lambda xs: "".join(f"<span>{_e(x)}</span>" for x in xs)  # noqa: E731
     age = cfg.get("freshness", {}).get("max_age_days", 30)
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>Chakri Khuji – {now:%d %b %Y}</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Chakri Dao – {now:%d %b %Y}</title>
 <style>{CSS}</style></head><body><div class="wrap">
-<h1>Chakri Khuji – job matches for your CV</h1>
+<h1>Chakri Dao – job matches for your CV</h1>
 <p class="sub">Run {now:%d %b %Y, %H:%M} · {scope} · posted in the last {age} days · expired posts removed</p>
 
 <div class="panel"><div class="stats">

@@ -13,7 +13,7 @@ from bs4 import BeautifulSoup
 
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-    "ChakriKhuji/2.0 (job search for individual users, low volume)"
+    "ChakriDao/2.0 (job search for individual users, low volume)"
 )
 TIMEOUT = 25
 _local = threading.local()

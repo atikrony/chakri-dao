@@ -1,4 +1,4 @@
-# Chakri Khuji settings (command-line version). Lines starting with # are comments.
+# Chakri Dao settings (command-line version). Lines starting with # are comments.
 
 [cv]
 # Folder the CV is read from: the newest .pdf / .docx / .txt file in it is used.

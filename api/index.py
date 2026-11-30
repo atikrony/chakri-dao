@@ -1,7 +1,12 @@
-"""Vercel entrypoint: the whole site (API + pages) as one WSGI app. Logic lives in chakrikhuji/."""
+"""Vercel entrypoint: the whole site (API + pages) as one WSGI app. Logic lives in chakridao/."""
 import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from chakrikhuji.wsgi import app  # noqa: E402,F401  (Vercel looks for a top-level "app")
+from chakridao.wsgi import app as _site  # noqa: E402
+
+
+def app(environ, start_response):
+    """WSGI entrypoint Vercel calls for every request."""
+    return _site(environ, start_response)

@@ -1,0 +1,21 @@
+[project]
+name = "chakri-dao"
+version = "2.0.0"
+description = "Chakri Dao: sign in with Google, upload your CV, get live jobs that match it."
+requires-python = ">=3.12"
+dependencies = [
+    "requests>=2.31",
+    "pypdf>=4.0",
+    "beautifulsoup4>=4.12",
+    "openpyxl>=3.1",
+    "google-auth>=2.30",
+    "cryptography>=42",
+]
+
+# Tell Vercel's Python runtime exactly where the web app is (module api/index.py, object "app").
+[tool.vercel]
+entrypoint = "api.index:app"
+
+# This is an application, not a library to build and install.
+[tool.uv]
+package = false

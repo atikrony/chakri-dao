@@ -1,4 +1,4 @@
-"""Run the Chakri Khuji web app locally – the exact same app Vercel runs (api/index.py).
+"""Run the Chakri Dao web app locally – the exact same app Vercel runs (api/index.py).
 
     .venv\\Scripts\\python dev_server.py        then open http://localhost:8000
 
@@ -32,7 +32,7 @@ class QuietHandler(WSGIRequestHandler):
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", "8000"))
-    print(f"Chakri Khuji running at http://localhost:{port}  (Ctrl+C to stop)")
+    print(f"Chakri Dao running at http://localhost:{port}  (Ctrl+C to stop)")
     if os.environ.get("DEV_LOGIN") == "1":
         print("GOOGLE_CLIENT_ID not set: local 'dev sign-in' is enabled (any email, this computer only).")
     make_server("127.0.0.1", port, app, server_class=ThreadingWSGIServer, handler_class=QuietHandler).serve_forever()

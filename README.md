@@ -1,4 +1,4 @@
-# Chakri Khuji (চাকরি খুঁজি)
+# Chakri Dao (চাকরি দাও)
 
 A free web app: people sign in with Google, upload their CV, and get a private list of **live** jobs that match it.
 
@@ -31,11 +31,11 @@ A free web app: people sign in with Google, upload their CV, and get a private l
 |---|---|
 | `public/` | The front end: `index.html`, `app.js` (pages and routing), `app.css` |
 | `api/index.py` | The Vercel entrypoint: one Python function serving every `/api/...` route |
-| `chakrikhuji/wsgi.py` | The WSGI app behind it (routes the API, can also serve the pages) |
-| `chakrikhuji/web.py` | All API logic: sign-in, sessions, CV, preferences, jobs |
-| `chakrikhuji/store.py` | Storage: Upstash Redis on Vercel, a local JSON file in development |
-| `chakrikhuji/security.py` | Encryption, session tokens, user ids |
-| `chakrikhuji/` (rest) | The job-search engine: CV reading, sources, filters, live check |
+| `chakridao/wsgi.py` | The WSGI app behind it (routes the API, can also serve the pages) |
+| `chakridao/web.py` | All API logic: sign-in, sessions, CV, preferences, jobs |
+| `chakridao/store.py` | Storage: Upstash Redis on Vercel, a local JSON file in development |
+| `chakridao/security.py` | Encryption, session tokens, user ids |
+| `chakridao/` (rest) | The job-search engine: CV reading, sources, filters, live check |
 | `vercel.json` | Function time limits, page routing, security headers |
 | `dev_server.py` | Runs the same app locally |
 
@@ -45,7 +45,7 @@ You need three things: a **Google OAuth client** (for sign-in), an **Upstash Red
 
 ### 1. Create the Google sign-in client
 
-1. Open https://console.cloud.google.com → create a project (e.g. "Chakri Khuji").
+1. Open https://console.cloud.google.com → create a project (e.g. "Chakri Dao").
 2. **APIs & Services → OAuth consent screen**: choose **External**, fill in the app name and your email, and save. Publish the app when you're ready for everyone to use it; while it is in "Testing", only the test users you add can sign in.
 3. **APIs & Services → Credentials → Create credentials → OAuth client ID** → type **Web application**.
 4. Under **Authorized JavaScript origins** add:
@@ -92,14 +92,14 @@ The original desktop tool still works and writes HTML / Excel / CSV reports to `
 
 1. Put your CV in a `cv` folder (the newest PDF / DOCX / TXT is used).
 2. Optionally copy `keys.example.toml` to `keys.toml` and add your keys.
-3. Double-click **`run.bat`**, or run `python -m chakrikhuji --open`.
+3. Double-click **`run.bat`**, or run `python -m chakridao --open`.
 
-Settings are in `config.toml` (`extra_titles`, `exclude_titles`, `exclude_title_words`, `max_age_days`, `remote_anywhere`, …). Run `python -m chakrikhuji --profile-only` to see what is read from your CV without searching.
+Settings are in `config.toml` (`extra_titles`, `exclude_titles`, `exclude_title_words`, `max_age_days`, `remote_anywhere`, …). Run `python -m chakridao --profile-only` to see what is read from your CV without searching.
 
 To search automatically every day at 9:00:
 
 ```
-schtasks /Create /SC DAILY /ST 09:00 /TN "Chakri Khuji" /TR "\"<full path to>\run_scheduled.bat\""
+schtasks /Create /SC DAILY /ST 09:00 /TN "Chakri Dao" /TR "\"<full path to>\run_scheduled.bat\""
 ```
 
 ## Sources
