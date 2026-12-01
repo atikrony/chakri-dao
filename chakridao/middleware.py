@@ -22,7 +22,8 @@ from urllib.parse import urlparse
 from . import security
 from .store import StoreError, get_store
 
-PUBLIC_ROUTES = {("config", "GET"), ("auth", "POST"), ("me", "GET")}
+# cron has no session: it checks its own secret (CRON_SECRET) inside the handler
+PUBLIC_ROUTES = {("config", "GET"), ("auth", "POST"), ("me", "GET"), ("cron", "GET")}
 ALLOWED_METHODS = {"GET", "POST", "PUT", "DELETE"}
 STATE_CHANGING = {"POST", "PUT", "DELETE"}
 SESSION_TTL = 7 * 24 * 3600

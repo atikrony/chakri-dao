@@ -30,6 +30,9 @@ function ago(s) {
   const hr = Math.round(m / 60); if (hr < 24) return hr + (hr === 1 ? " hour ago" : " hours ago");
   const d = Math.round(hr / 24); return d + (d === 1 ? " day ago" : " days ago");
 }
+const fmtWhen = s => { const d = new Date(s); if (isNaN(d)) return "";
+  const day = d.toDateString() === new Date().toDateString() ? "today" : d.toDateString() === new Date(Date.now() + 864e5).toDateString() ? "tomorrow" : fmtDate(s);
+  return `${day} at ${d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`; };
 const kb = n => n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
 
 let toastTimer;
@@ -437,6 +440,45 @@ async function pagePrefs(seq) {
     status,
     h("div", { class: "row", style: "margin-top:20px" }, h("button", { class: "btn", type: "submit" }, "Save preferences")));
 
+  // search mode: manual or automatic – saved on its own, so it doesn't mark the current job list as outdated
+  const sc = p.schedule || { freq: "off", hour: 9, email: true };
+  const autoOn = sc.freq !== "off";
+  const radio = (val, label, hint) => h("label", { class: "check" },
+    h("input", { type: "radio", name: "mode", value: val, checked: (val === "auto") === autoOn }),
+    h("span", null, h("b", { text: label }), h("span", { class: "muted", text: " " + hint })));
+  const freq = sel("freq", [["daily", "Every day"], ["2days", "Every 2 days"], ["3days", "Every 3 days"],
+    ["weekly", "Every week"], ["2weeks", "Every 2 weeks"]], autoOn ? sc.freq : "daily");
+  const hour = sel("hour", Array.from({ length: 24 }, (_, i) =>
+    [i, new Date(2000, 0, 1, i).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })]), sc.hour);
+  const mail = h("input", { type: "checkbox", id: "mail", checked: sc.email !== false });
+  const tzName = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ""; } })();
+  const autoBox = h("div", { class: "autobox" },
+    h("div", { class: "grid" },
+      h("div", null, h("label", { class: "fld", for: "freq" }, "How often"), freq),
+      h("div", null, h("label", { class: "fld", for: "hour" }, "At ", h("small", { text: tzName ? `· your time (${tzName})` : "· your time" })), hour)),
+    h("label", { class: "check", style: "margin-top:12px" }, mail,
+      h("span", null, "Email me when the search is done", h("span", { class: "muted", text: ` (to ${me.user.email})` }))));
+  const schedCard = h("form", { class: "card", onsubmit: async e => {
+    e.preventDefault();
+    const auto = schedCard.querySelector("input[name=mode]:checked").value === "auto";
+    const body = { schedule: { freq: auto ? freq.value : "off", hour: +hour.value, email: mail.checked, tz_offset: new Date().getTimezoneOffset() } };
+    try {
+      prefs = await api("prefs", { method: "PUT", body });
+      if (jobsData) { jobsData.next_run = prefs.next_run; jobsData.mode = auto ? "auto" : "manual"; }
+      toast(auto ? "Automatic search saved" : "Manual search saved"); render(false);
+    } catch (x) { toast(x.message); }
+  } },
+    h("h2", { text: "Search mode" }),
+    h("p", { class: "small muted", text: "You can search once a day. Choose whether you search yourself or we search for you." }),
+    radio("manual", "Manual", "– you click “Find new jobs” (once a day)"),
+    radio("auto", "Automatic", "– we search with your latest CV at the time you choose"),
+    autoBox,
+    h("p", { class: "small muted", style: "margin:12px 0 0", text: p.next_run ? `Next automatic search: ${fmtWhen(p.next_run)}.` : "" }),
+    h("div", { class: "row", style: "margin-top:14px" }, h("button", { class: "btn", type: "submit" }, "Save search mode")));
+  const syncMode = () => { autoBox.hidden = schedCard.querySelector("input[name=mode]:checked").value !== "auto"; };
+  schedCard.addEventListener("change", e => { if (e.target.name === "mode") syncMode(); });
+  syncMode();
+
   const danger = h("div", { class: "card" }, h("h2", { text: "Your account" }),
     h("p", { class: "small muted" }, "Signed in as ", h("b", { text: me.user.email }), ". Your CV, preferences and job lists are visible only to you and the site administrator."),
     h("button", { class: "btn danger", type: "button", onclick: async () => {
@@ -444,7 +486,7 @@ async function pagePrefs(seq) {
       try { await api("account", { method: "DELETE" }); } catch (x) { return toast(x.message); }
       clearState(); location.replace("/");
     } }, "Delete my account and data"));
-  view.append(backBtn("Back", "/jobs"), h("h1", { text: "Preferences" }), h("p", { class: "muted", text: "These apply to your next search." }), form, danger);
+  view.append(backBtn("Back", "/jobs"), h("h1", { text: "Preferences" }), h("p", { class: "muted", text: "These apply to your next search." }), form, schedCard, danger);
 }
 
 // ------------------------------------------------------------------ page: job list
@@ -464,22 +506,35 @@ async function pageJobs(seq) {
   }
   if (jobsData === undefined) jobsData = await api("jobs");
   if (stale(seq)) return;
-  if (runAfterOpen) { runAfterOpen = false; runSearch(); return; }  // not awaited: the search screen shows at once
+  if (runAfterOpen) {
+    runAfterOpen = false;
+    if (jobsData.can_search) { runSearch(); return; }  // not awaited: the search screen shows at once
+    flash = "You've already searched today. Your next search is available " + fmtWhen(jobsData.next_search_at) + ".";
+  }
+  // a scheduled search was missed (the server's cron didn't reach it yet): run it now, once per visit
+  const due = jobsData.next_run && Date.parse(jobsData.next_run) < Date.now() - 10 * 60 * 1000;
+  if (due && jobsData.can_search && !searching && !catchUpTried) { catchUpTried = true; runSearch(true); return; }
   if (searching) return showSearching();
 
   const res = jobsData.results;
-  view.append(h("div", { class: "spread" }, h("h1", { text: "Jobs for you" }),
-    h("button", { class: "btn", type: "button", onclick: runSearch }, res ? "Find new jobs" : "Find jobs")),
+  // one search a day: once used, the button is disabled until the user's local midnight
+  const searchBtn = (cls, label) => jobsData.can_search
+    ? h("button", { class: cls, type: "button", onclick: runSearch }, label)
+    : h("button", { class: cls, type: "button", disabled: true, title: "You can search once a day" }, "Next search " + fmtWhen(jobsData.next_search_at));
+  view.append(h("div", { class: "spread" }, h("h1", { text: "Jobs for you" }), searchBtn("btn", res ? "Find new jobs" : "Find jobs")),
     jobTabs("/jobs", res ? res.jobs.length : 0), takeFlash() || "");
   if (!res) {
     view.append(h("div", { class: "card empty" }, h("h2", { text: "No job list yet" }),
-      h("p", { class: "muted", text: "Click Find jobs. It takes about 15–40 seconds to search all job sites." }),
-      h("button", { class: "btn big", type: "button", onclick: runSearch }, "Find jobs")));
+      h("p", { class: "muted", text: jobsData.mode === "auto"
+        ? "Automatic search is on – your list appears here after the next run" + (jobsData.next_run ? ` (${fmtWhen(jobsData.next_run)})` : "") + ". You can also search now (once a day)."
+        : "Click Find jobs. It takes about 15–40 seconds to search all job sites. You can search once a day." }),
+      searchBtn("btn big", "Find jobs")));
     return;
   }
   view.append(h("p", { class: "small muted", style: "margin:0" },
-    `Updated ${ago(res.ran_at)} · from ${res.cv_filename} · ${res.scanned} jobs scanned`,
-    res.removed_expired ? ` · ${res.removed_expired} expired removed` : ""));
+    `${res.auto ? "Updated automatically" : "Updated"} ${ago(res.ran_at)} · from ${res.cv_filename} · ${res.scanned} jobs scanned`,
+    res.removed_expired ? ` · ${res.removed_expired} expired removed` : "",
+    jobsData.next_run ? ` · next automatic search ${fmtWhen(jobsData.next_run)}` : ""));
   if (jobsData.stale) view.append(msgBox("Your CV or preferences changed since this list was made. Click “Find new jobs” to include the changes.", "warn"));
 
   const q = h("input", { type: "search", placeholder: "Search title, company, skill…", "aria-label": "Search jobs", value: listFilter.q });
@@ -524,7 +579,6 @@ const SORTS = {
   score: ["Sort: best match", (a, b) => b.score - a.score],
   newest: ["Sort: newest first", (a, b) => byNullsLast(time(a.posted_at), time(b.posted_at), -1) || b.score - a.score],
   deadline: ["Sort: apply-by date (soonest)", (a, b) => byNullsLast(time(a.deadline || a.expires_at), time(b.deadline || b.expires_at), 1) || b.score - a.score],
-  company: ["Sort: company A–Z", (a, b) => (a.company || "￿").localeCompare(b.company || "￿") || b.score - a.score],
 };
 
 function jobTabs(active, nJobs) {
@@ -554,7 +608,7 @@ function jobItem(j, redraw) {
         setTimeout(() => { li.remove(); redraw && redraw(); }, 260);
         toast("Moved to Applied");
       } catch (x) { b.disabled = false; toast(x.message); }
-    } }, "✓", h("small", { text: "Applied" })));
+    } }, "✓"));
   return li;
 }
 
@@ -571,7 +625,7 @@ function jobRow(j) {
 
 function showSearching() {
   view.textContent = "";
-  const line = h("b", { text: "Searching job sites…" }), sub = h("div", { class: "small muted", text: "This usually takes 15–40 seconds." });
+  const line = h("b", { text: searchingScheduled ? "Running your scheduled search…" : "Searching job sites…" }), sub = h("div", { class: "small muted", text: "This usually takes 15–40 seconds." });
   view.append(h("h1", { text: "Jobs for you" }), h("div", { class: "card row", role: "status" }, h("span", { class: "spin" }), h("div", null, line, sub)));
   const steps = ["Reading your latest CV…", "Searching remote job boards…", "Searching Bangladesh listings…", "Removing expired and duplicate posts…", "Scoring jobs against your CV…", "Almost there…"];
   const t0 = Date.now();
@@ -583,9 +637,11 @@ function showSearching() {
   }, 1000);
 }
 
-async function runSearch() {
+let catchUpTried = false, searchingScheduled = false;
+async function runSearch(scheduled) {
   if (searching) return;
   searching = true; liveGen++;
+  searchingScheduled = scheduled === true;  // (a click passes an Event here, not true)
   if (location.pathname === "/jobs") showSearching();
   try {
     jobsData = await api("jobs", { method: "POST" });

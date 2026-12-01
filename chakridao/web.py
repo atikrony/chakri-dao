@@ -454,6 +454,8 @@ def get_cvfile(req: Request) -> Response:
 def _public_prefs(p: dict) -> dict:
     out = {k: v for k, v in p.items() if k != "jsearch_key"}
     out["has_jsearch_key"] = bool(p.get("jsearch_key"))
+    out["schedule"] = schedule.clean(p.get("schedule"))
+    out["next_run"] = schedule.next_run_iso(p.get("schedule"))
     return out
 
 
@@ -478,8 +480,14 @@ def put_prefs(req: Request) -> Response:
             p[k] = bool(b[k])
     if "jsearch_key" in b:
         p["jsearch_key"] = str(b["jsearch_key"] or "").strip()[:200]
-    p["updated_at"] = now_iso()
+    if "schedule" in b:
+        p["schedule"] = schedule.clean(b["schedule"])
+    if set(b) - {"schedule"}:
+        p["updated_at"] = now_iso()  # only search settings make the current job list out of date
     save(uid, "prefs", p)
+    if "schedule" in b:
+        schedule.reschedule(uid, p["schedule"])
+        p = _prefs(uid)  # now includes the next run time
     return Response(payload=_public_prefs(p))
 
 
@@ -487,11 +495,17 @@ def put_prefs(req: Request) -> Response:
 _OLD_CHECK_NOTE = re.compile(r"\s*\(page check not possible[^)]*\)")
 
 
-def _jobs_view(uid: str, res: dict | None) -> dict:
-    if not res:
-        return {"results": None, "applied_count": len(_applied(uid))}
-    meta = _current_cv(uid) or {}
+def _jobs_view(uid: str, res: dict | None, exempt: bool = False) -> dict:
     p = _prefs(uid)
+    allowed, next_at = search_allowed(uid)
+    extra = {
+        "next_run": schedule.next_run_iso(p.get("schedule")),  # lets the app catch up on a missed scheduled run
+        "can_search": allowed or exempt, "next_search_at": None if allowed or exempt else next_at,
+        "mode": "auto" if schedule.clean(p.get("schedule"))["freq"] != "off" else "manual",
+    }
+    if not res:
+        return {"results": None, "applied_count": len(_applied(uid)), **extra}
+    meta = _current_cv(uid) or {}
     stale = _when(res["ran_at"]) < max(_when(meta.get("uploaded_at", "")), _when(p.get("updated_at", "")))
     applied = _applied(uid)
     jobs = []
@@ -501,7 +515,7 @@ def _jobs_view(uid: str, res: dict | None) -> dict:
         if d.get("live"):
             d = {**d, "live": _OLD_CHECK_NOTE.sub("", d["live"])}  # lists saved before this note was dropped
         jobs.append(d)
-    return {"results": {**res, "jobs": jobs}, "stale": stale, "applied_count": len(applied)}
+    return {"results": {**res, "jobs": jobs}, "stale": stale, "applied_count": len(applied), **extra}
 
 
 # ------------------------------------------------------------------ applied jobs
@@ -546,12 +560,44 @@ def post_applied(req: Request) -> Response:
 
 def get_jobs(req: Request) -> Response:
     uid = uid_of(req)
-    return Response(payload=_jobs_view(uid, load(uid, "results")))
+    return Response(payload=_jobs_view(uid, load(uid, "results"), exempt=admin.is_admin(req.user)))
 
 
 def post_jobs(req: Request) -> Response:
     uid = uid_of(req)
     limit("search", uid, 15, 3600)
+    allowed, next_at = search_allowed(uid)
+    if not allowed and not admin.is_admin(req.user):  # the owner may test without the daily limit
+        raise ApiError(429, "You can search once a day and you've already searched today. "
+                            "You can search again after midnight.")
+    res = run_search(uid)
+    schedule.after_search(uid, auto=False)
+    return Response(payload=_jobs_view(uid, res, exempt=admin.is_admin(req.user)))
+
+
+# ------------------------------------------------------------------ one search per user per day
+def _local_day_start(ts: float, tz_offset: int) -> float:
+    """Unix time of midnight (user's local time) of the day containing ts."""
+    off = -tz_offset * 60
+    local = ts + off
+    return local - (local % 86400) - off
+
+
+def search_allowed(uid: str) -> tuple[bool, str | None]:
+    """One search (manual or automatic) per calendar day in the user's own time zone.
+    Returns (allowed now?, when the next search is allowed as ISO time)."""
+    last = (load(uid, "lastsearch") or {}).get("at")
+    if not last:
+        return True, None
+    tz = schedule.clean(_prefs(uid).get("schedule"))["tz_offset"]
+    tomorrow = _local_day_start(time.time(), tz) + 86400
+    if last < tomorrow - 86400:
+        return True, None
+    return False, datetime.fromtimestamp(tomorrow, timezone.utc).isoformat(timespec="seconds")
+
+
+def run_search(uid: str, auto: bool = False) -> dict:
+    """Search every source with the user's CURRENT CV and save the new job list (manual or scheduled)."""
     p = _prefs(uid)
     meta, prof = _profile(uid, p)
     if not meta:
@@ -592,10 +638,12 @@ def post_jobs(req: Request) -> Response:
         "ran_at": now_iso(), "cv_filename": meta["filename"], "cv_uploaded_at": meta["uploaded_at"],
         "titles_searched": prof.search_titles, "scanned": len(jobs), "total_matches": len(kept),
         "sources": status, "dropped": dict(dropped.most_common()), "removed_expired": 0, "jobs": out,
+        "auto": auto,
     }
     save(uid, "results", res)
     save(uid, "seen", seen)
-    return Response(payload=_jobs_view(uid, res))
+    save(uid, "lastsearch", {"at": time.time(), "auto": auto})
+    return res
 
 
 def post_check(req: Request) -> Response:
@@ -644,7 +692,7 @@ def delete_account(req: Request) -> Response:
     """Permanent, user-requested deletion: account, preferences, job lists and every CV version."""
     uid = uid_of(req)
     versions = load(uid, "cvversions", [])
-    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen", "sessions", "applied")]
+    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen", "sessions", "applied", "lastsearch")]
     keys += [_key(uid, f"cvv:{v['version']}") for v in versions]
     # end every session of this account (other devices too), not only this browser's
     keys += ["sess:" + h for h in get_store().smembers(_key(uid, "sessions"))]
@@ -653,6 +701,7 @@ def delete_account(req: Request) -> Response:
         keys.append("sess:" + security.token_hash(token))
     get_store().delete(*keys)
     admin.unindex_user(uid)
+    schedule.unschedule(uid)
     return Response(payload={"ok": True}, headers=[middleware.session_cookie(req, "", 0)])
 
 
@@ -668,8 +717,9 @@ ROUTES = {
     ("applied", "GET"): get_applied, ("applied", "POST"): post_applied,
     ("account", "DELETE"): delete_account,
 }
-from . import admin  # noqa: E402  (imported here: admin.py uses the helpers defined above)
+from . import admin, schedule  # noqa: E402  (imported here: both use the helpers defined above)
 ROUTES.update(admin.ADMIN_ROUTES)
+ROUTES[("cron", "GET")] = schedule.get_cron
 ROUTE_NAMES = {r for r, _ in ROUTES}
 
 

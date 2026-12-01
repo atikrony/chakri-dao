@@ -73,6 +73,16 @@ class UpstashStore:
     def smembers(self, key: str) -> list[str]:
         return list(self._cmd("SMEMBERS", key) or [])
 
+    def zadd(self, key: str, score: float, member: str) -> None:
+        self._cmd("ZADD", key, score, member)
+
+    def zrem(self, key: str, member: str) -> None:
+        self._cmd("ZREM", key, member)
+
+    def zdue(self, key: str, max_score: float, count: int) -> list[str]:
+        """Members with score <= max_score, lowest score first."""
+        return list(self._cmd("ZRANGE", key, "-inf", max_score, "BYSCORE", "LIMIT", 0, count) or [])
+
     def scan_keys(self, pattern: str, limit: int = 100_000) -> list[str]:
         out, cursor = [], "0"
         while True:
@@ -161,6 +171,29 @@ class FileStore:
         with self.lock:
             v = self._load().get(key)
             return json.loads(v[0]) if v else []
+
+    # sorted sets are stored as a JSON object {member: score}
+    def zadd(self, key, score, member):
+        with self.lock:
+            d = self._load()
+            cur = json.loads(d[key][0]) if key in d else {}
+            cur[member] = float(score)
+            d[key] = [json.dumps(cur), 0]
+            self._save(d)
+
+    def zrem(self, key, member):
+        with self.lock:
+            d = self._load()
+            if key in d:
+                cur = json.loads(d[key][0]); cur.pop(member, None)
+                d[key][0] = json.dumps(cur)
+                self._save(d)
+
+    def zdue(self, key, max_score, count):
+        with self.lock:
+            v = self._load().get(key)
+            cur = json.loads(v[0]) if v else {}
+            return [m for m, s in sorted(cur.items(), key=lambda x: x[1]) if s <= max_score][:count]
 
     def scan_keys(self, pattern, limit=100_000):
         import fnmatch

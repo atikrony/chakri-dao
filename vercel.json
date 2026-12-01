@@ -5,6 +5,9 @@
   "functions": {
     "api/index.py": { "maxDuration": 60, "includeFiles": "public/**" }
   },
+  "crons": [
+    { "path": "/api/cron", "schedule": "0 3 * * *" }
+  ],
   "rewrites": [
     { "source": "/api/:route", "destination": "/api/index?route=:route" },
     { "source": "/((?!api/)[^.]*)", "destination": "/index.html" }

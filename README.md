@@ -6,7 +6,7 @@ A free web app: people sign in with Google, upload their CV, and get a private l
 - **Office or hybrid jobs only if they are in Bangladesh.**
 - Expired posts are removed: posted too long ago, deadline passed, listing end date passed, or the post page says closed/removed.
 - Every job has its full description, a job post link and an application link.
-- It never applies or sends email for anyone.
+- It never applies for anyone. The only email it sends is to the user themselves when their automatic search is done.
 
 ## How it works for a user
 
@@ -95,11 +95,35 @@ You need three things: a **Google OAuth client** (for sign-in), an **Upstash Red
 | `JSEARCH_API_KEY` | *Optional.* RapidAPI key for JSearch (adds LinkedIn, Indeed, bdjobs…), shared by all users |
 | `JSEARCH_REQUESTS_PER_SEARCH` | *Optional.* JSearch calls per search with the shared key (default 4) |
 | `RELIEFWEB_APPNAME` | *Optional.* Adds UN / NGO jobs |
+| `CRON_SECRET` | *Needed for automatic searches.* A random string of at least 16 characters (generate it like `APP_SECRET`). Vercel Cron sends it automatically. |
+| `RESEND_API_KEY` + `MAIL_FROM` | *For the "search is done" email (option 1).* A Resend API key, and a sender on a domain you verified there, e.g. `Chakri Dao <jobs@yourdomain.com>`. |
+| `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD` | *For the email (option 2).* Any SMTP account. Gmail: host `smtp.gmail.com`, port `587`, your Gmail address and a Google **app password** (about 500 emails a day). Optional `MAIL_FROM`. |
+| `APP_URL` | *Optional.* Site link used in emails (default: the Vercel production address). |
 | `ALLOWED_HOSTS` | *Optional.* Comma-separated host names the API answers for, e.g. `chakri-dao.vercel.app,chakridao.com`. Other hosts are refused. |
 
 4. **Deploy** (or **Redeploy** after adding variables). Then add the final `https://…vercel.app` address to the Google client's Authorized JavaScript origins if you haven't already.
 
 **Recommended:** in **Firewall**, add a rate-limit rule for `/api/*` (for example 60 requests per minute per IP). The app also has its own per-user limits.
+
+## Search modes, the daily limit and emails
+
+- **Once a day:** every user can run one search per day, manual or automatic, counted together. The day resets at midnight in the user's own time zone. After a search, the button shows when the next one is allowed. The admin account is exempt, for testing.
+- **Preferences → Search mode:**
+  - **Manual:** the user clicks "Find new jobs".
+  - **Automatic:** every day, every 2 days, every 3 days, every week or every 2 weeks, at an hour the user picks in their own time zone.
+- **Email:** when an automatic search finishes, the user gets an email at their Google address with the number of matches, the top 5 titles and a link to the site. It never contains CV data. Users can turn it off. Set up Resend *or* SMTP (see the variables above). Without either, searches still run, but no email is sent.
+- If the user already searched that day, the automatic run counts that search and moves on to its next time (no second search, no email).
+
+### Running the automatic searches
+
+- `vercel.json` adds a Vercel Cron job that calls `/api/cron` once a day (03:00 UTC = 9:00 in Bangladesh). Set `CRON_SECRET`, otherwise `/api/cron` answers 404.
+- **Exact hours:** the free Hobby plan allows only one cron run per day. To honour every user's chosen hour, also call the endpoint every hour from a free scheduler such as cron-job.org:
+  - URL `https://<your-app>.vercel.app/api/cron`, method GET
+  - header `Authorization: Bearer <CRON_SECRET>`
+
+  (On Vercel Pro, change the schedule in `vercel.json` to `0 * * * *` instead.)
+- Each call runs up to `CRON_BATCH` (default 3) due searches in parallel within the 60-second limit. With many users, call it more often (for example every 10 minutes).
+- A missed run happens as soon as the user opens their job list. A failed search is retried an hour later. Users without a CV are skipped until their next time.
 
 ## Run the web app locally
 
