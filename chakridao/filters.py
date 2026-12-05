@@ -8,9 +8,6 @@ from . import vocab
 from .models import Job
 from .util import find_deadline, norm, now_utc, tokens, word_in
 
-_BD = [norm(p) for p in vocab.BD_PLACES]
-_OPEN = [norm(p) for p in vocab.OPEN_REGIONS]
-_RESTRICT = [norm(p) for p in vocab.RESTRICTIVE_PHRASES]
 _PUNCT = re.compile(r"[()\-/,|:;.%!]")
 _GENERIC_WORDS = re.compile(
     r"\b(remote|fully|100|work|from|home|wfh|job|position|role|only|based|location|flexible|na|n a|tbd|any|ok)\b", re.I)
@@ -20,18 +17,84 @@ def _strip_generic(nloc: str) -> str:
     return _GENERIC_WORDS.sub(" ", _PUNCT.sub(" ", nloc)).strip()
 
 
-def _has_bd(text: str) -> bool:
-    t = norm(text)
-    return any(word_in(p, t) for p in _BD)
+def _utc_label(o: float) -> str:
+    """6 -> 'UTC+6', 5.5 -> 'UTC+5:30', -3.5 -> 'UTC-3:30'."""
+    sign = "-" if o < 0 else "+"
+    h, m = divmod(round(abs(o) * 60), 60)
+    return f"UTC{sign}{h}" + (f":{m:02d}" if m else "")
 
 
-def classify_location(job: Job, include_unclear: bool, remote_anywhere: bool = False) -> str | None:
+def _tz_words(offsets) -> list[str]:
+    """Ways a location field can name the country's time zones: 'gmt+6', 'utc +5:30'..."""
+    out = []
+    for o in offsets:
+        num = _utc_label(o)[3:]
+        if num in ("+0", "-0"):
+            num = "+0"
+        for p in ("gmt", "utc"):
+            out += [p + num, f"{p} {num}"]
+    return out
+
+
+class Region:
+    """Location rules for the user's home country (see vocab.REGIONS)."""
+
+    def __init__(self, code=None):
+        r = vocab.region(code)
+        self.code, self.name, self.utc = r["code"], r["name"], r["utc"]
+        self.names = [r["name"].lower(), *r["aliases"]]
+        self.zones = list(r["zones"])
+        # everything that means "this country or an area that includes it"
+        self.member = {*self.names, *self.zones, r["code"].lower()}
+        self.places = [norm(p) for p in vocab.REGION_PLACES.get(self.code, self.names)]
+        self.open = [norm(p) for p in vocab.GLOBAL_OPEN + self.zones + _tz_words(self.utc)]
+        self.restrict = [norm(p) for zone, phrases in vocab.RESTRICTIVE_BY_ZONE.items()
+                         if zone not in self.member for p in phrases]
+        self.utc_text = " / ".join(_utc_label(o) for o in self.utc)
+        # words in a title that show the job is open to this country after all: "(USA, Asia)", "[Global]"
+        long_words = [w for w in ["global", "worldwide", "anywhere", *self.names, *self.zones] if len(w) > 2]
+        short = [w.upper() for w in self.names if len(w) <= 2]  # "US", "UK": only in capitals, not "us"
+        self.title_ok = re.compile(
+            "|".join([r"\b(?i:" + "|".join(re.escape(w) for w in long_words) + r")\b"] +
+                     [r"\b" + re.escape(w) + r"\b" for w in short]))
+        # other countries and narrower areas this country is NOT in: blanked out before matching, so the
+        # zone "africa" doesn't match "South Africa" for Nigeria, nor "asia" match "East Asia" for Bangladesh
+        foreign = {p for p in vocab.AREA_QUALIFIERS + [o["name"].lower() for o in vocab.REGIONS.values()]
+                   if p not in self.member}
+        self.foreign = re.compile(r"(?<![a-z0-9])(?:" + "|".join(
+            re.escape(norm(p)) for p in sorted(foreign, key=len, reverse=True)) + r")(?![a-z0-9])")
+
+    def local_view(self, nloc: str) -> str:
+        """A normalised location with other countries and areas removed."""
+        return self.foreign.sub(" ", nloc)
+
+    def has_place(self, text: str) -> bool:
+        t = self.local_view(norm(text))
+        return any(word_in(p, t) for p in self.places)
+
+    def tz_ok(self, offsets) -> bool:
+        return any(abs(float(t) - o) <= 0.5 for t in offsets for o in self.utc)
+
+
+_REGIONS: dict[str, Region] = {}
+
+
+def get_region(code=None) -> Region:
+    code = vocab.region(code)["code"]
+    if code not in _REGIONS:
+        _REGIONS[code] = Region(code)
+    return _REGIONS[code]
+
+
+def classify_location(job: Job, include_unclear: bool, remote_anywhere: bool = False,
+                      region: str | None = None) -> str | None:
     """Return a reject reason, or None (and fill job.where / job.where_kind) if the job is allowed.
 
-    remote_anywhere=True keeps remote jobs aimed at other countries too, labelled with the limit
-    the employer stated, so you can decide whether to apply.
+    region is the user's home country code (default Bangladesh). remote_anywhere=True keeps remote
+    jobs aimed at other countries too, labelled with the limit the employer stated, so the user can
+    decide whether to apply.
     """
-    reason = _classify(job, include_unclear)
+    reason = _classify(job, include_unclear, get_region(region))
     if reason and remote_anywhere and job.remote:
         if "not in allowed countries" in reason:
             detail = f"employer lists: {job.location}"
@@ -42,35 +105,38 @@ def classify_location(job: Job, include_unclear: bool, remote_anywhere: bool = F
     return reason
 
 
-def _classify(job: Job, include_unclear: bool) -> str | None:
+def _classify(job: Job, include_unclear: bool, rg: Region) -> str | None:
     loc = job.location or ""
     regions = [r.lower() for r in job.regions]
     desc = norm(job.description[:6000])
 
     if not job.remote:
-        if _has_bd(loc):
-            job.where, job.where_kind = f"Office - {loc}", "bangladesh"
+        if rg.has_place(loc):
+            job.where, job.where_kind = f"Office - {loc}", "local"
             return None
-        return "on-site/hybrid outside Bangladesh"
+        return f"on-site/hybrid outside {rg.name}"
 
     # remote job from here on
-    clash = title_region_clash(job)
+    clash = title_region_clash(job, rg)
     if clash:
         return clash
     if regions:
-        if "bangladesh" in regions:
-            job.where, job.where_kind = "Remote - Bangladesh eligible", "remote"
+        if any(n in regions for n in rg.names):
+            job.where, job.where_kind = f"Remote - {rg.name} eligible", "remote"
             return None
-        return "remote, but Bangladesh not in allowed countries"
-    if job.timezones and not any(abs(float(t) - 6) <= 0.5 for t in job.timezones):
-        return "remote, but timezone excludes Bangladesh (UTC+6)"
-    if _has_bd(loc):
+        return f"remote, but {rg.name} not in allowed countries"
+    if job.timezones and not rg.tz_ok(job.timezones):
+        return f"remote, but timezone excludes {rg.name} ({rg.utc_text})"
+    if rg.has_place(loc):
         job.where, job.where_kind = f"Remote - {loc}", "remote"
+        return None
+    if not _strip_generic(norm(loc)) and _title_names_home(job, rg):
+        job.where, job.where_kind = f"Remote - {rg.name} (from the job title)", "remote"
         return None
 
     nloc = norm(loc)
-    restricted = next((p for p in _RESTRICT if word_in(p, desc)), None)
-    if any(word_in(p, nloc) for p in _OPEN):
+    restricted = next((p for p in rg.restrict if word_in(p, desc)), None)
+    if any(word_in(p, rg.local_view(nloc)) for p in rg.open):
         if restricted:
             return f"remote, but description says '{restricted}'"
         job.where, job.where_kind = f"Remote - {loc}", "remote"
@@ -138,14 +204,33 @@ _REGION_IN_TITLE = re.compile(
     r"latin america|canada|australia|new zealand|germany|france|spain|italy|netherlands|poland|portugal|ireland|"
     r"india|philippines|brazil|mexico|colombia|argentina|japan|singapore|dach|nordics)\b|\bUS\b", re.I)
 
-def title_region_clash(job: Job) -> str | None:
-    """A remote job titled e.g. 'Engineer (USA)' or '[EU] ...' is for that region only."""
-    if job.regions and "bangladesh" in [r.lower() for r in job.regions]:
-        return None  # the source explicitly says Bangladesh is allowed
-    m = next((x for x in _REGION_IN_TITLE.finditer(job.title) if x.group(0) != "us" and x.group(0) != "Us"), None)
-    if m and not re.search(r"\b(asia|apac|global|worldwide|anywhere|bangladesh)\b", job.title, re.I):
-        return f"remote, but title says '{m.group(0)}'"
-    return None
+def _title_region_words(job: Job) -> list[str]:
+    return [x.group(0) for x in _REGION_IN_TITLE.finditer(job.title) if x.group(0) not in ("us", "Us")]  # "join us"
+
+
+def _title_names_home(job: Job, rg: Region, words: list[str] | None = None) -> bool:
+    words = _title_region_words(job) if words is None else words
+    mine = [w for w in words if vocab.TITLE_REGION_WORDS.get(w.lower(), w.lower()) in rg.member]
+    if not mine:
+        return False
+    title = rg.local_view(job.title.lower())  # "New Mexico" is not Mexico
+    return any(re.search(r"(?<![a-z0-9])" + re.escape(w.lower()) + r"(?![a-z0-9])", title) for w in mine)
+
+
+def title_region_clash(job: Job, rg: Region | None = None) -> str | None:
+    """A remote job titled e.g. 'Engineer (USA)' or '[EU] ...' is for that region only –
+    unless that region is (or includes) the user's own country."""
+    rg = rg or get_region()
+    if job.regions and any(n in [r.lower() for r in job.regions] for n in rg.names):
+        return None  # the source explicitly says the user's country is allowed
+    words = _title_region_words(job)
+    if not words:
+        return None
+    if _title_names_home(job, rg, words):
+        return None  # the title names the user's own country or an area that includes it
+    if rg.title_ok.search(job.title):
+        return None
+    return f"remote, but title says '{words[0]}'"
 
 
 class Scorer:

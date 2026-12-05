@@ -22,8 +22,9 @@ class Job:
     job_type: str = ""
     hq: str = ""                    # office/HQ location shown for info only
     # filled in by the pipeline
-    where: str = ""                 # human label: "Remote - open to Bangladesh", "Office - Dhaka"...
-    where_kind: str = ""            # "remote" | "remote_unclear" | "bangladesh"
+    where: str = ""                 # human label: "Remote - Bangladesh eligible", "Office - Dhaka"...
+    where_kind: str = ""            # "remote" | "remote_unclear" | "remote_other" | "local" (office in the
+                                    # user's country; lists saved before regions say "bangladesh")
     deadline: date | None = None
     score: int = 0
     matched_titles: list[str] = field(default_factory=list)

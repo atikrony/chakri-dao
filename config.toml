@@ -29,14 +29,18 @@ max_age_days = 30
 check_live = true
 
 [location]
+# The country you live in, as a two-letter code. Office/hybrid jobs are kept only in this country, and remote
+# jobs count as open to you when they accept this country, an area that includes it, or worldwide.
+# Supported: BD IN PK LK NP PH ID MY SG TH VN JP AE SA EG NG KE ZA GB IE DE NL FR ES IT PT PL SE US CA MX BR AR CO AU NZ
+region = "BD"
 # Remote jobs the employer says are for other countries only (e.g. "US only", "Europe"):
 #   true  = list them anyway, tagged with the stated limit – you decide whether to apply
-#   false = only remote jobs open to Bangladesh / worldwide
+#   false = only remote jobs open to your country / worldwide
 remote_anywhere = true
 # Remote jobs that don't say which countries they accept:
 #   true  = list them with a "verify region" tag     false = leave them out
 include_unclear_region = true
-# On-site / hybrid jobs are always limited to Bangladesh.
+# On-site / hybrid jobs are always limited to your region.
 
 [sources]
 himalayas = true

@@ -157,12 +157,15 @@ table.users a{text-decoration:none}
 .tick{flex:none;width:32px;height:32px;display:grid;place-items:center;padding:0;border:1px solid var(--line);border-radius:50%;background:var(--card);color:var(--mute);cursor:pointer;font-size:14px;line-height:1}
 .tick:hover{border-color:var(--ok);color:var(--ok);background:color-mix(in srgb,var(--ok) 10%,var(--card))}
 .tick:disabled{opacity:.5;cursor:progress}
+.tick.rm{font-size:17px}
+.tick.rm:hover{border-color:var(--red);color:var(--red);background:color-mix(in srgb,var(--red) 10%,var(--card))}
 .jobli.leaving{opacity:0;transform:translateX(16px);transition:opacity .25s,transform .25s}
 @media (prefers-reduced-motion:reduce){.jobli.leaving{transition:none}}
 .applied-card{display:flex;flex-wrap:wrap;gap:10px 14px;align-items:center;justify-content:space-between}
 .applied-card .t{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
 .applied-card h3{margin:0;font-size:16px}
 .t-applied{color:#fff;background:var(--ok)}
+.t-removed{color:var(--red);border:1px solid var(--red)}
 
 /* ------------------------------------------------------------------ refined look: soft glass, kept subtle */
 :root{

@@ -2,7 +2,10 @@
 
 Only official/public APIs and feeds are used. Sites whose robots.txt forbids
 automated access (e.g. bdjobs.com, skill.jobs API) are deliberately NOT scraped;
-Bangladesh office jobs from those sites reach you through JSearch (Google for Jobs).
+Office jobs from those sites (in the user's country) reach you through JSearch (Google for Jobs).
+
+The country-specific searches (Himalayas, JSearch, ReliefWeb) use the user's region from
+cfg["location"]["region"] (a country code from vocab.REGIONS; Bangladesh when not set).
 """
 from __future__ import annotations
 
@@ -14,8 +17,13 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+from . import vocab
 from .models import Job
 from .util import cached, get, html_to_text, parse_dt, post, safe_url
+
+def _region(cfg) -> dict:
+    return vocab.region(cfg.get("location", {}).get("region"))
+
 
 FEED_TTL = 3 * 3600   # shared public feeds: re-fetch at most every 3 hours per server
 SEARCH_TTL = 3600     # per-query searches
@@ -37,9 +45,10 @@ def _salary(lo, hi, cur="", period="") -> str:
 
 # ------------------------------------------------------------------ Himalayas
 def himalayas(profile, cfg) -> list[Job]:
-    """Remote jobs. First the ones the API says are open to Bangladesh; with remote_anywhere also all others."""
+    """Remote jobs. First the ones the API says are open to the user's country; with remote_anywhere also all others."""
     anywhere = bool(cfg.get("location", {}).get("remote_anywhere", False))
-    searches = [(t, (("country", "Bangladesh"),)) for t in profile.search_titles]
+    home = _region(cfg)["name"]
+    searches = [(t, (("country", home),)) for t in profile.search_titles]
     if anywhere:
         searches += [(t, ()) for t in profile.search_titles]
 
@@ -64,10 +73,10 @@ def himalayas(profile, cfg) -> list[Job]:
     for items in batches:
         for j in items:
             regions = j.get("locationRestrictions") or []
-            has_bd = "bangladesh" in [x.lower() for x in regions]
+            has_home = home.lower() in [x.lower() for x in regions]
             loc = ("Worldwide" if not regions else
                    ", ".join(regions) if len(regions) <= 6 else
-                   f"{len(regions)} countries {'incl.' if has_bd else 'but not'} Bangladesh")
+                   f"{len(regions)} countries {'incl.' if has_home else 'but not'} {home}")
             jobs.append(Job(
                 source="Himalayas", title=j.get("title", ""), company=j.get("companyName", ""),
                 post_url=safe_url(j.get("guid")), apply_url=safe_url(j.get("applicationLink")),
@@ -201,9 +210,11 @@ def jsearch(profile, cfg, key: str, usage_file: Path | None = None) -> list[Job]
 
     age = int(cfg.get("freshness", {}).get("max_age_days", 30))
     date_posted = "today" if age <= 1 else "3days" if age <= 3 else "week" if age <= 7 else "month"
+    rg = _region(cfg)
+    home, code = rg["name"], rg["code"]
     plan = []
     for t in profile.search_titles:
-        plan.append({"query": f"{t} in Bangladesh", "country": "bd"})
+        plan.append({"query": f"{t} in {home}", "country": code.lower()})
         plan.append({"query": f"{t} remote", "country": "us", "work_from_home": "true"})
     plan = plan[:budget]
 
@@ -228,8 +239,8 @@ def jsearch(profile, cfg, key: str, usage_file: Path | None = None) -> list[Job]
                 remote = bool(j.get("job_is_remote"))
                 place = j.get("job_location") or ", ".join(
                     x for x in [j.get("job_city"), j.get("job_state"), j.get("job_country")] if x)
-                if country == "BD" and "bangladesh" not in place.lower():
-                    place = f"{place}, Bangladesh" if place else "Bangladesh"
+                if country == code and home.lower() not in place.lower():
+                    place = f"{place}, {home}" if place else home
                 apply = safe_url(j.get("job_apply_link"))
                 for opt in j.get("apply_options") or []:
                     if opt.get("is_direct") and safe_url(opt.get("apply_link")):
@@ -240,8 +251,8 @@ def jsearch(profile, cfg, key: str, usage_file: Path | None = None) -> list[Job]
                     source=f"JSearch ({via})" if via else "JSearch",
                     title=j.get("job_title", ""), company=j.get("employer_name", ""),
                     post_url=safe_url(j.get("job_google_link")) or apply, apply_url=apply,
-                    # a remote job outside Bangladesh: its location is the employer's, not a restriction
-                    location=place if (country == "BD" or not remote) else "",
+                    # a remote job outside the user's country: its location is the employer's, not a restriction
+                    location=place if (country == code or not remote) else "",
                     hq=place, remote=remote,
                     posted_at=parse_dt(j.get("job_posted_at_timestamp") or j.get("job_posted_at_datetime_utc")),
                     expires_at=parse_dt(j.get("job_offer_expiration_timestamp")
@@ -264,10 +275,13 @@ def jsearch(profile, cfg, key: str, usage_file: Path | None = None) -> list[Job]
 def reliefweb(profile, cfg, appname: str) -> list[Job]:
     """Humanitarian & development jobs (UN, NGOs). Needs a free approved appname from ReliefWeb."""
     url = "https://api.reliefweb.int/v2/jobs"
+    rg = _region(cfg)
+    home = rg["name"]
+    rw_home = rg.get("reliefweb") or home  # ReliefWeb spells a few countries differently ("Viet Nam")
     fields = ["title", "body", "url", "url_alias", "date.created", "date.closing", "source.name",
               "country.name", "city.name", "how_to_apply"]
     queries = [
-        {"filter": {"field": "country.name", "value": "Bangladesh"}},
+        {"filter": {"field": "country.name", "value": rw_home}},
         {"query": {"value": '"home-based" OR "home based" OR remote OR "remote-based"', "fields": ["title", "body"]}},
     ]
     jobs = []
@@ -284,8 +298,8 @@ def reliefweb(profile, cfg, appname: str) -> list[Job]:
             text = html_to_text(f.get("body"))
             blob = (f.get("title", "") + " " + " ".join(cities) + " " + text[:3000]).lower()
             remote = bool(re.search(r"home[- ]based|remote", blob))
-            if "Bangladesh" in countries:
-                loc = ", ".join(cities + ["Bangladesh"])
+            if rw_home in countries:
+                loc = ", ".join(cities + [home])
             elif "World" in countries:
                 loc = "Worldwide"
             else:

@@ -6,6 +6,7 @@ import html
 from datetime import datetime
 from pathlib import Path
 
+from . import vocab
 from .models import Job
 from .util import safe_url
 
@@ -103,7 +104,7 @@ JS = """
 const q=document.getElementById('q'),cb=[...document.querySelectorAll('.bar input[type=checkbox]')];
 function apply(){const s=q.value.toLowerCase().trim();const f=Object.fromEntries(cb.map(c=>[c.id,c.checked]));let n=0;
 document.querySelectorAll('.job').forEach(el=>{const k=el.dataset.kind;let ok=(!s||el.textContent.toLowerCase().includes(s))
-&&(k!=='bangladesh'||f.fbd)&&(k!=='remote'||f.frm)&&(k!=='remote_unclear'||f.fuc)&&(k!=='remote_other'||f.fot)
+&&(k!=='local'||f.fbd)&&(k!=='remote'||f.frm)&&(k!=='remote_unclear'||f.fuc)&&(k!=='remote_other'||f.fot)
 &&(!f.fnew||el.dataset.new==='1');
 el.style.display=ok?'':'none';if(ok)n++});document.getElementById('cnt').textContent=n+' shown';}
 q.addEventListener('input',apply);cb.forEach(c=>c.addEventListener('change',apply));apply();
@@ -114,13 +115,14 @@ def _e(s) -> str:
     return html.escape(str(s or ""), quote=True)
 
 
-def _card(j: Job) -> str:
+def _card(j: Job, home: str) -> str:
     post = safe_url(j.post_url)
     apply = safe_url(j.apply_url) or post
-    tag = {"bangladesh": '<span class="tag t-bd">Bangladesh office</span>',
+    kind = "local" if j.where_kind == "bangladesh" else j.where_kind
+    tag = {"local": f'<span class="tag t-bd">{_e(home)} office</span>',
            "remote": '<span class="tag t-rm">Remote</span>',
            "remote_unclear": '<span class="tag t-uc">Remote · verify region</span>',
-           "remote_other": '<span class="tag t-ot">Remote · employer prefers other regions</span>'}.get(j.where_kind, "")
+           "remote_other": '<span class="tag t-ot">Remote · employer prefers other regions</span>'}.get(kind, "")
     new = '<span class="tag t-new">NEW</span>' if j.is_new else ""
     meta = [f"<b>{_e(j.company) or 'Company not stated'}</b>", _e(j.where)]
     if j.posted_at:
@@ -147,7 +149,7 @@ def _card(j: Job) -> str:
         btns += f'<a class="b1" href="{_e(apply)}" target="_blank" rel="noopener noreferrer">{lbl}</a>'
     matched = ", ".join(j.matched_titles + j.matched_skills)
     return f"""
-<article class="job" data-kind="{_e(j.where_kind)}" data-new="{1 if j.is_new else 0}">
+<article class="job" data-kind="{_e(kind)}" data-new="{1 if j.is_new else 0}">
   <div class="score">{j.score}<small>match</small></div>
   <h3><a href="{_e(post)}" target="_blank" rel="noopener noreferrer">{_e(j.title)}</a>{new}{tag}</h3>
   <div class="meta">{''.join(f'<span>{m}</span>' for m in meta)}</div>
@@ -161,18 +163,19 @@ def _card(j: Job) -> str:
 def write_html(jobs: list[Job], path: Path, *, profile, stats: dict, source_status: dict, dropped: dict,
                cfg: dict) -> None:
     now = datetime.now()
-    n_bd = sum(j.where_kind == "bangladesh" for j in jobs)
+    home = vocab.region(cfg.get("location", {}).get("region"))["name"]
+    n_bd = sum(j.where_kind in ("local", "bangladesh") for j in jobs)
     n_rm = sum(j.where_kind == "remote" for j in jobs)
     n_uc = sum(j.where_kind == "remote_unclear" for j in jobs)
     n_ot = sum(j.where_kind == "remote_other" for j in jobs)
     n_new = sum(j.is_new for j in jobs)
     anywhere = bool(cfg.get("location", {}).get("remote_anywhere", False))
-    scope = ("remote jobs from anywhere in the world, or office jobs in Bangladesh" if anywhere else
-             "remote jobs open to Bangladesh, or office jobs in Bangladesh")
+    scope = (f"remote jobs from anywhere in the world, or office jobs in {home}" if anywhere else
+             f"remote jobs open to {home}, or office jobs in {home}")
     src_rows = "".join(f"<tr><td>{_e(k)}</td><td>{_e(v)}</td></tr>" for k, v in source_status.items())
     drop_rows = "".join(f"<tr><td>{_e(k)}</td><td>{v}</td></tr>"
                         for k, v in sorted(dropped.items(), key=lambda kv: -kv[1]))
-    cards = "".join(_card(j) for j in jobs) or '<div class="empty">No matching live jobs this run.</div>'
+    cards = "".join(_card(j, home) for j in jobs) or '<div class="empty">No matching live jobs this run.</div>'
     chips = lambda xs: "".join(f"<span>{_e(x)}</span>" for x in xs)  # noqa: E731
     age = cfg.get("freshness", {}).get("max_age_days", 30)
     doc = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -183,9 +186,9 @@ def write_html(jobs: list[Job], path: Path, *, profile, stats: dict, source_stat
 
 <div class="panel"><div class="stats">
   <div><b>{len(jobs)}</b>jobs listed</div><div><b>{n_new}</b>new since last run</div>
-  <div><b>{n_rm}</b>remote (Bangladesh OK)</div><div><b>{n_uc}</b>remote, region not stated</div>
+  <div><b>{n_rm}</b>remote ({_e(home)} OK)</div><div><b>{n_uc}</b>remote, region not stated</div>
   <div><b>{n_ot}</b>remote, employer prefers other regions</div>
-  <div><b>{n_bd}</b>Bangladesh office</div><div><b>{stats.get('collected', 0)}</b>jobs scanned</div>
+  <div><b>{n_bd}</b>{_e(home)} office</div><div><b>{stats.get('collected', 0)}</b>jobs scanned</div>
 </div></div>
 
 <div class="panel"><h2>What I read from your CV</h2>
@@ -204,7 +207,7 @@ def write_html(jobs: list[Job], path: Path, *, profile, stats: dict, source_stat
   <label><input type="checkbox" id="frm" checked> Remote</label>
   <label><input type="checkbox" id="fuc" checked> Region not stated</label>
   <label><input type="checkbox" id="fot" checked> Other regions</label>
-  <label><input type="checkbox" id="fbd" checked> Bangladesh office</label>
+  <label><input type="checkbox" id="fbd" checked> {_e(home)} office</label>
   <label><input type="checkbox" id="fnew"> New only</label>
   <label id="cnt"></label></div>
 {cards}

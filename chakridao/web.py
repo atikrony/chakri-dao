@@ -16,6 +16,8 @@ body – so one user can never read or change another user's data. All user data
   POST   /api/check      {ids: [...]} confirm those jobs' posts are still live
   GET    /api/applied    jobs the user marked as applied
   POST   /api/applied    {action: "add", id} | {action: "remove", key}
+  GET    /api/removed    jobs the user removed from their list (never shown again)
+  POST   /api/removed    {action: "add", id} | {action: "remove", key}   ("remove" = restore the job)
   DELETE /api/account    delete your account and all your data (including CV backups)
 """
 from __future__ import annotations
@@ -31,7 +33,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import parse_qs, urlparse
 
-from . import middleware, security
+from . import middleware, security, vocab
 from .cv_reader import build_profile_from_text, read_bytes
 from .liveness import check_live
 from .models import Job
@@ -59,8 +61,9 @@ DEFAULT_PREFS = {
     "extra_titles": [], "exclude_titles": [], "extra_skills": [], "exclude_skills": [],
     "max_age_days": 30, "min_score": 40, "exclude_title_words": [],
     "remote_anywhere": True, "include_unclear_region": True, "check_live": True,
-    "jsearch_key": "", "updated_at": "",
+    "region": vocab.DEFAULT_REGION, "jsearch_key": "", "updated_at": "",
 }
+REGION_CHOICES = sorted(({"code": c, "name": r["name"]} for c, r in vocab.REGIONS.items()), key=lambda r: r["name"])
 
 
 def now_iso() -> str:
@@ -218,7 +221,8 @@ def _cfg(p: dict) -> dict:
             "min_score": p["min_score"], "max_titles": SEARCHED_TITLES,
         },
         "freshness": {"max_age_days": p["max_age_days"]},
-        "location": {"remote_anywhere": p["remote_anywhere"], "include_unclear_region": p["include_unclear_region"]},
+        "location": {"remote_anywhere": p["remote_anywhere"], "include_unclear_region": p["include_unclear_region"],
+                     "region": vocab.region(p["region"])["code"]},
         "sources": {},
         "jsearch": {"monthly_limit": 10**9, "max_requests_per_run": 8},
     }
@@ -456,6 +460,8 @@ def _public_prefs(p: dict) -> dict:
     out["has_jsearch_key"] = bool(p.get("jsearch_key"))
     out["schedule"] = schedule.clean(p.get("schedule"))
     out["next_run"] = schedule.next_run_iso(p.get("schedule"))
+    out["region"] = vocab.region(p.get("region"))["code"]
+    out["regions"] = REGION_CHOICES
     return out
 
 
@@ -478,6 +484,11 @@ def put_prefs(req: Request) -> Response:
     for k in ("remote_anywhere", "include_unclear_region", "check_live"):
         if k in b:
             p[k] = bool(b[k])
+    if "region" in b:  # only a country from our own list: it is sent on to the job sites
+        code = str(b["region"] or "").upper()
+        if code not in vocab.REGIONS:
+            raise ApiError(400, "Please choose a country from the list.")
+        p["region"] = code
     if "jsearch_key" in b:
         p["jsearch_key"] = str(b["jsearch_key"] or "").strip()[:200]
     if "schedule" in b:
@@ -503,59 +514,91 @@ def _jobs_view(uid: str, res: dict | None, exempt: bool = False) -> dict:
         "can_search": allowed or exempt, "next_search_at": None if allowed or exempt else next_at,
         "mode": "auto" if schedule.clean(p.get("schedule"))["freq"] != "off" else "manual",
     }
+    applied, removed = _applied(uid), _removed(uid)
+    extra.update({"applied_count": len(applied), "removed_count": len(removed)})
     if not res:
-        return {"results": None, "applied_count": len(_applied(uid)), **extra}
+        return {"results": None, **extra}
     meta = _current_cv(uid) or {}
     stale = _when(res["ran_at"]) < max(_when(meta.get("uploaded_at", "")), _when(p.get("updated_at", "")))
-    applied = _applied(uid)
     jobs = []
     for d in res["jobs"]:
-        if d["key"] in applied:
-            continue  # applied jobs live on the Applied tab, never in the search list
+        if d["key"] in applied or d["key"] in removed:
+            continue  # applied / removed jobs live on their own tabs, never in the search list
         if d.get("live"):
             d = {**d, "live": _OLD_CHECK_NOTE.sub("", d["live"])}  # lists saved before this note was dropped
         jobs.append(d)
-    return {"results": {**res, "jobs": jobs}, "stale": stale, "applied_count": len(applied), **extra}
+    region = res.get("region") or vocab.region(None)["name"]  # lists saved before regions were added
+    return {"results": {**res, "jobs": jobs, "region": region}, "stale": stale, **extra}
 
 
-# ------------------------------------------------------------------ applied jobs
+# ------------------------------------------------------------------ applied and removed jobs
 # u:<uid>:applied -> encrypted {job key: snapshot of the job + applied_at}
+# u:<uid>:removed -> encrypted {job key: snapshot of the job + removed_at}
+# A job in either list is left out of every later search, until the user moves it back.
 MAX_APPLIED = 2000
+MAX_REMOVED = 2000
 _APPLIED_FIELDS = ("key", "id", "title", "company", "where", "where_kind", "post_url", "apply_url", "source",
                    "score", "posted_at", "deadline", "salary")
+_LISTS = {  # part: (stamp field, most kept, name used in messages)
+    "applied": ("applied_at", MAX_APPLIED, "applied"),
+    "removed": ("removed_at", MAX_REMOVED, "removed"),
+}
 
 
 def _applied(uid: str) -> dict:
     return load(uid, "applied", {})
 
 
-def get_applied(req: Request) -> Response:
-    jobs = sorted(_applied(uid_of(req)).values(), key=lambda d: d.get("applied_at", ""), reverse=True)
+def _removed(uid: str) -> dict:
+    return load(uid, "removed", {})
+
+
+def _get_list(req: Request, part: str) -> Response:
+    stamp = _LISTS[part][0]
+    jobs = sorted(load(uid_of(req), part, {}).values(), key=lambda d: d.get(stamp, ""), reverse=True)
     return Response(payload={"jobs": jobs})
 
 
-def post_applied(req: Request) -> Response:
-    """{action: "add", id} marks a job from the user's own list as applied; {action: "remove", key} undoes it."""
+def _post_list(req: Request, part: str) -> Response:
+    """{action: "add", id} moves a job from the user's own list into this list; {action: "remove", key} undoes it."""
+    stamp, most, noun = _LISTS[part]
     uid = uid_of(req)
-    limit("applied", uid, 600, 3600)
+    limit(part, uid, 600, 3600)
     body = req.json()
-    applied = _applied(uid)
+    items = load(uid, part, {})
     if body.get("action") == "add":
         jid = str(body.get("id") or "")[:20]
         res = load(uid, "results") or {}
         d = next((x for x in res.get("jobs", []) if x["id"] == jid), None)
         if not d:
             raise ApiError(404, "That job is no longer in your list. Run a new search and try again.")
-        if d["key"] not in applied and len(applied) >= MAX_APPLIED:
-            raise ApiError(400, f"You can keep up to {MAX_APPLIED} applied jobs. Remove some old ones first.")
-        applied[d["key"]] = {**{k: d.get(k) for k in _APPLIED_FIELDS}, "applied_at": now_iso()}
+        if d["key"] not in items and len(items) >= most:
+            raise ApiError(400, f"You can keep up to {most} {noun} jobs. Clear some old ones first.")
+        items[d["key"]] = {**{k: d.get(k) for k in _APPLIED_FIELDS}, "region": res.get("region") or "",
+                           stamp: now_iso()}
     elif body.get("action") == "remove":
-        if applied.pop(str(body.get("key") or ""), None) is None:
-            raise ApiError(404, "That job is not in your applied list.")
+        if items.pop(str(body.get("key") or ""), None) is None:
+            raise ApiError(404, f"That job is not in your {noun} list.")
     else:
         raise ApiError(400, "Invalid request.")
-    save(uid, "applied", applied)
-    return Response(payload={"ok": True, "applied_count": len(applied)})
+    save(uid, part, items)
+    return Response(payload={"ok": True, f"{part}_count": len(items)})
+
+
+def get_applied(req: Request) -> Response:
+    return _get_list(req, "applied")
+
+
+def post_applied(req: Request) -> Response:
+    return _post_list(req, "applied")
+
+
+def get_removed(req: Request) -> Response:
+    return _get_list(req, "removed")
+
+
+def post_removed(req: Request) -> Response:
+    return _post_list(req, "removed")
 
 
 def get_jobs(req: Request) -> Response:
@@ -615,8 +658,8 @@ def run_search(uid: str, auto: bool = False) -> dict:
     jobs = dedupe(raw)
     kept, dropped, _ = filter_jobs(jobs, prof, cfg)
     sort_jobs(kept)
-    applied = _applied(uid)
-    kept = [j for j in kept if j.key() not in applied]  # never show a job the user already applied to
+    hidden = _applied(uid).keys() | _removed(uid).keys()
+    kept = [j for j in kept if j.key() not in hidden]  # never show a job the user applied to or removed
 
     seen = load(uid, "seen", {})
     today = now_iso()[:10]
@@ -636,6 +679,7 @@ def run_search(uid: str, auto: bool = False) -> dict:
         out.append(d)
     res = {
         "ran_at": now_iso(), "cv_filename": meta["filename"], "cv_uploaded_at": meta["uploaded_at"],
+        "region": vocab.region(p["region"])["name"],
         "titles_searched": prof.search_titles, "scanned": len(jobs), "total_matches": len(kept),
         "sources": status, "dropped": dict(dropped.most_common()), "removed_expired": 0, "jobs": out,
         "auto": auto,
@@ -692,7 +736,7 @@ def delete_account(req: Request) -> Response:
     """Permanent, user-requested deletion: account, preferences, job lists and every CV version."""
     uid = uid_of(req)
     versions = load(uid, "cvversions", [])
-    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen", "sessions", "applied", "lastsearch")]
+    keys = [_key(uid, p) for p in ("account", "cv", "cvdata", "cvversions", "prefs", "results", "seen", "sessions", "applied", "removed", "lastsearch")]
     keys += [_key(uid, f"cvv:{v['version']}") for v in versions]
     # end every session of this account (other devices too), not only this browser's
     keys += ["sess:" + h for h in get_store().smembers(_key(uid, "sessions"))]
@@ -715,6 +759,7 @@ ROUTES = {
     ("jobs", "GET"): get_jobs, ("jobs", "POST"): post_jobs,
     ("check", "POST"): post_check,
     ("applied", "GET"): get_applied, ("applied", "POST"): post_applied,
+    ("removed", "GET"): get_removed, ("removed", "POST"): post_removed,
     ("account", "DELETE"): delete_account,
 }
 from . import admin, schedule  # noqa: E402  (imported here: both use the helpers defined above)

@@ -164,27 +164,129 @@ BD_PLACES = [
     "mohakhali", "tejgaon", "badda",
 ]
 
-# remote location words that include someone based in Bangladesh
-OPEN_REGIONS = [
-    "worldwide", "anywhere", "global", "globally", "international", "asia", "south asia", "apac",
-    "asia pacific", "asia-pacific", "gmt+6", "utc+6", "gmt +6", "utc +6", "all countries", "any location",
+# remote location words that include a candidate in ANY country
+GLOBAL_OPEN = [
+    "worldwide", "anywhere", "global", "globally", "international", "all countries", "any location",
     "any country", "work from anywhere",
 ]
 
-# phrases in a description that rule out a candidate in Bangladesh
-RESTRICTIVE_PHRASES = [
-    "must be located in the us", "must be located in the united states", "must reside in the us",
-    "must reside in the united states", "must be based in the us", "must be based in the united states",
-    "us-based candidates", "u.s.-based", "us based only", "based in the us only", "usa only", "us only",
-    "authorized to work in the united states", "authorized to work in the us", "eligible to work in the us",
-    "us citizens only", "must be a us citizen", "u.s. citizenship", "security clearance",
-    "right to work in the uk", "eligible to work in the uk", "uk only", "must be based in the uk",
-    "must be based in europe", "eu-based", "eu only", "europe only", "must be located in europe",
-    "canada only", "must be located in canada", "eligible to work in canada", "latam only",
-    "must be located in latin america", "must be based in latin america", "australia only",
-    "must be based in australia", "must be located in australia", "philippines only", "india only",
-    "must be based in india",
+# ------------------------------------------------------------------ regions (the user's home country)
+# The user picks one country in Preferences. It decides:
+#   - which office/hybrid jobs are kept (only those in this country),
+#   - which remote jobs count as open to them (the country, one of its zones, or worldwide),
+#   - what the country-specific searches ask for (Himalayas, JSearch, ReliefWeb).
+# name    : English name exactly as Himalayas spells it (also used in JSearch queries and labels)
+# reliefweb: ReliefWeb's spelling, only where it differs from name
+# aliases : other names for the country in a job's location or title ("us", "uk"...)
+# zones   : wider areas that include the country ("europe", "apac"...). A remote job open to a zone
+#           is open to the user, and a restriction to one of these zones does not exclude them.
+# utc     : the country's UTC offsets (several for big countries), for timezone-restricted jobs
+DEFAULT_REGION = "BD"
+_ASIA_S = ["asia", "south asia", "apac", "asia pacific", "asia-pacific"]
+_ASIA_SE = ["asia", "southeast asia", "apac", "asia pacific", "asia-pacific"]
+_ASIA_E = ["asia", "east asia", "apac", "asia pacific", "asia-pacific"]
+_GULF = ["middle east", "mena", "gcc", "emea"]
+_AFRICA = ["africa", "emea"]
+_EU = ["eu", "europe", "emea"]
+_LATAM = ["latam", "latin america", "americas"]
+_OCEANIA = ["apac", "asia pacific", "asia-pacific", "oceania", "anz"]
+
+REGIONS: dict[str, dict] = {
+    # code: name, aliases, zones, utc offsets
+    "BD": {"name": "Bangladesh", "aliases": [], "zones": _ASIA_S, "utc": [6]},
+    "IN": {"name": "India", "aliases": [], "zones": _ASIA_S, "utc": [5.5]},
+    "PK": {"name": "Pakistan", "aliases": [], "zones": _ASIA_S, "utc": [5]},
+    "LK": {"name": "Sri Lanka", "aliases": [], "zones": _ASIA_S, "utc": [5.5]},
+    "NP": {"name": "Nepal", "aliases": [], "zones": _ASIA_S, "utc": [5.75]},
+    "PH": {"name": "Philippines", "aliases": [], "zones": _ASIA_SE, "utc": [8]},
+    "ID": {"name": "Indonesia", "aliases": [], "zones": _ASIA_SE, "utc": [7, 8, 9]},
+    "MY": {"name": "Malaysia", "aliases": [], "zones": _ASIA_SE, "utc": [8]},
+    "SG": {"name": "Singapore", "aliases": [], "zones": _ASIA_SE, "utc": [8]},
+    "TH": {"name": "Thailand", "aliases": [], "zones": _ASIA_SE, "utc": [7]},
+    "VN": {"name": "Vietnam", "reliefweb": "Viet Nam", "aliases": ["viet nam"], "zones": _ASIA_SE, "utc": [7]},
+    "JP": {"name": "Japan", "aliases": [], "zones": _ASIA_E, "utc": [9]},
+    "AE": {"name": "United Arab Emirates", "aliases": ["uae"], "zones": _GULF, "utc": [4]},
+    "SA": {"name": "Saudi Arabia", "aliases": ["ksa"], "zones": _GULF, "utc": [3]},
+    "EG": {"name": "Egypt", "aliases": [], "zones": _AFRICA + ["middle east", "mena"], "utc": [2, 3]},
+    "NG": {"name": "Nigeria", "aliases": [], "zones": _AFRICA, "utc": [1]},
+    "KE": {"name": "Kenya", "aliases": [], "zones": _AFRICA, "utc": [3]},
+    "ZA": {"name": "South Africa", "aliases": [], "zones": _AFRICA + ["southern africa"], "utc": [2]},
+    "GB": {"name": "United Kingdom", "reliefweb": "United Kingdom of Great Britain and Northern Ireland",
+           "aliases": ["uk", "great britain", "britain", "england"],
+           "zones": ["europe", "emea"], "utc": [0, 1]},
+    "IE": {"name": "Ireland", "aliases": [], "zones": _EU, "utc": [0, 1]},
+    "DE": {"name": "Germany", "aliases": [], "zones": _EU + ["dach"], "utc": [1, 2]},
+    "NL": {"name": "Netherlands", "aliases": ["the netherlands"], "zones": _EU, "utc": [1, 2]},
+    "FR": {"name": "France", "aliases": [], "zones": _EU, "utc": [1, 2]},
+    "ES": {"name": "Spain", "aliases": [], "zones": _EU, "utc": [1, 2]},
+    "IT": {"name": "Italy", "aliases": [], "zones": _EU, "utc": [1, 2]},
+    "PT": {"name": "Portugal", "aliases": [], "zones": _EU, "utc": [0, 1]},
+    "PL": {"name": "Poland", "aliases": [], "zones": _EU, "utc": [1, 2]},
+    "SE": {"name": "Sweden", "aliases": [], "zones": _EU + ["nordics"], "utc": [1, 2]},
+    "US": {"name": "United States", "reliefweb": "United States of America", "aliases": ["us", "usa", "u.s.", "u.s.a."],
+           "zones": ["north america", "americas"], "utc": [-4, -5, -6, -7, -8]},
+    "CA": {"name": "Canada", "aliases": [], "zones": ["north america", "americas"],
+           "utc": [-3.5, -4, -5, -6, -7, -8]},
+    "MX": {"name": "Mexico", "aliases": [], "zones": _LATAM + ["north america"], "utc": [-6, -7]},
+    "BR": {"name": "Brazil", "aliases": [], "zones": _LATAM + ["south america"], "utc": [-3]},
+    "AR": {"name": "Argentina", "aliases": [], "zones": _LATAM + ["south america"], "utc": [-3]},
+    "CO": {"name": "Colombia", "aliases": [], "zones": _LATAM + ["south america"], "utc": [-5]},
+    "AU": {"name": "Australia", "aliases": [], "zones": _OCEANIA, "utc": [8, 9.5, 10]},
+    "NZ": {"name": "New Zealand", "aliases": [], "zones": _OCEANIA, "utc": [12]},
+}
+
+# Narrower areas and look-alike place names. A zone word must not match inside one of these, unless the user's
+# country is in it: "asia" is open to Bangladesh, "East Asia" is not; "Mexico" is Mexico, "New Mexico" is not.
+# (Every other country's name in REGIONS is treated the same way: "South Africa" is not "Africa" for Nigeria.)
+AREA_QUALIFIERS = [
+    "east asia", "southeast asia", "south east asia", "central asia", "west asia", "western asia", "south asia",
+    "north africa", "northern africa", "west africa", "western africa", "east africa", "eastern africa",
+    "southern africa", "central africa", "sub-saharan africa", "latin america", "south america", "central america",
+    "north america", "new england", "new mexico", "new south wales",
 ]
+
+# Places inside a country, matched in a job's location. Only Bangladesh has a city list (the job sources
+# name the country itself for every other one).
+REGION_PLACES = {"BD": BD_PLACES}
+
+
+def region(code) -> dict:
+    """The region settings for a country code; unknown codes fall back to Bangladesh."""
+    code = str(code or "").upper()
+    if code not in REGIONS:
+        code = DEFAULT_REGION
+    return {"code": code, **REGIONS[code]}
+
+
+# phrases in a description that limit a remote job to one area, grouped by that area. A phrase does not
+# exclude a candidate whose country is that area (or lies in it): "us only" is fine for someone in the US.
+RESTRICTIVE_BY_ZONE = {
+    "us": ["must be located in the us", "must be located in the united states", "must reside in the us",
+           "must reside in the united states", "must be based in the us", "must be based in the united states",
+           "us-based candidates", "u.s.-based", "us based only", "based in the us only", "usa only", "us only",
+           "authorized to work in the united states", "authorized to work in the us", "eligible to work in the us",
+           "us citizens only", "must be a us citizen", "u.s. citizenship", "security clearance"],
+    "uk": ["right to work in the uk", "eligible to work in the uk", "uk only", "must be based in the uk"],
+    "europe": ["must be based in europe", "europe only", "must be located in europe"],
+    "eu": ["eu-based", "eu only"],
+    "canada": ["canada only", "must be located in canada", "eligible to work in canada"],
+    "latam": ["latam only", "must be located in latin america", "must be based in latin america"],
+    "australia": ["australia only", "must be based in australia", "must be located in australia"],
+    "philippines": ["philippines only"],
+    "india": ["india only", "must be based in india"],
+}
+
+# area words that may appear in a remote job's TITLE ("Engineer (USA)"), and the area each one means
+TITLE_REGION_WORDS = {
+    "usa": "us", "u.s.": "us", "us": "us", "united states": "us", "uk": "uk", "united kingdom": "uk",
+    "eu": "eu", "europe": "europe", "european": "europe", "emea": "emea", "americas": "americas",
+    "north america": "north america", "latam": "latam", "latin america": "latam", "canada": "canada",
+    "australia": "australia", "new zealand": "new zealand", "germany": "germany", "france": "france",
+    "spain": "spain", "italy": "italy", "netherlands": "netherlands", "poland": "poland", "portugal": "portugal",
+    "ireland": "ireland", "india": "india", "philippines": "philippines", "brazil": "brazil", "mexico": "mexico",
+    "colombia": "colombia", "argentina": "argentina", "japan": "japan", "singapore": "singapore", "dach": "dach",
+    "nordics": "nordics",
+}
 
 EXPIRED_MARKERS = [
     "this job has expired", "job has expired", "this job is no longer available", "job is no longer available",

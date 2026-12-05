@@ -123,8 +123,8 @@ def _email(uid: str, account: dict, res: dict) -> None:
     """Tell the user the automatic search is done (their own verified address; no CV data)."""
     if not clean(web.load(uid, "prefs", {}).get("schedule"))["email"] or not mailer.configured():
         return
-    applied = web._applied(uid)
-    jobs = [j for j in res.get("jobs", []) if j["key"] not in applied]
+    hidden = web._applied(uid).keys() | web._removed(uid).keys()
+    jobs = [j for j in res.get("jobs", []) if j["key"] not in hidden]
     try:
         mailer.search_done(account.get("email", ""), account.get("name", ""), len(jobs),
                            sum(1 for j in jobs if j.get("is_new")), jobs[:5])

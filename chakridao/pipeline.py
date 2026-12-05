@@ -111,10 +111,11 @@ def filter_jobs(jobs: list[Job], profile, cfg: dict) -> tuple[list[Job], Counter
     min_score = int(s.get("min_score", 40))
     include_unclear = bool(loc.get("include_unclear_region", True))
     remote_anywhere = bool(loc.get("remote_anywhere", True))
+    region = loc.get("region")  # the user's home country code; None = Bangladesh
     dropped: Counter = Counter()
     rows, kept = [], []
     for j in jobs:
-        reason = (scorer.excluded(j) or classify_location(j, include_unclear, remote_anywhere)
+        reason = (scorer.excluded(j) or classify_location(j, include_unclear, remote_anywhere, region)
                   or check_fresh(j, max_age))
         if not reason:
             j.score = scorer.score(j)
@@ -129,7 +130,7 @@ def filter_jobs(jobs: list[Job], profile, cfg: dict) -> tuple[list[Job], Counter
 
 
 def sort_jobs(jobs: list[Job]) -> None:
-    """Jobs that clearly accept Bangladesh first, then the rest; best match, then newest, first."""
-    kind_rank = {"remote": 0, "bangladesh": 0, "remote_unclear": 1, "remote_other": 1}
+    """Jobs that clearly accept the user's country first, then the rest; best match, then newest, first."""
+    kind_rank = {"remote": 0, "local": 0, "bangladesh": 0, "remote_unclear": 1, "remote_other": 1}
     jobs.sort(key=lambda j: (kind_rank.get(j.where_kind, 2), -j.score,
                              -(j.posted_at.timestamp() if j.posted_at else 0)))

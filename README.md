@@ -2,8 +2,10 @@
 
 A free web app: people sign in with Google, upload their CV, and get a private list of **live** jobs that match it.
 
-- **Remote jobs from anywhere in the world.** Jobs that clearly accept Bangladesh (worldwide / Asia / Bangladesh listed) come first. Jobs where the employer prefers other regions are still listed, tagged, so the user decides.
-- **Office or hybrid jobs only if they are in Bangladesh.**
+- **Each user picks their country** in Preferences (default: Bangladesh; 36 countries are supported, listed in `REGIONS` in `chakridao/vocab.py`).
+- **Remote jobs from anywhere in the world.** Jobs that clearly accept the user's country (worldwide, an area that includes it such as Asia, Europe or the Americas, or the country itself listed) come first. Jobs where the employer prefers other regions are still listed, tagged, so the user decides.
+- **Office or hybrid jobs only if they are in the user's country.**
+- **Remove jobs you don't want.** The × next to a job moves it to the Removed tab, and it never shows up in a search again. Restore it from that tab any time. The ✓ does the same for jobs you applied to (the Applied tab).
 - Expired posts are removed: posted too long ago, deadline passed, listing end date passed, or the post page says closed/removed.
 - Every job has its full description, a job post link and an application link.
 - It never applies for anyone. The only email it sends is to the user themselves when their automatic search is done.
@@ -160,9 +162,9 @@ schtasks /Create /SC DAILY /ST 09:00 /TN "Chakri Dao" /TR "\"<full path to>\run_
 
 | Source | Covers | Needs a key? |
 |---|---|---|
-| Himalayas | Remote jobs, including a Bangladesh-eligible filter | No |
+| Himalayas | Remote jobs, including a filter for jobs open to the user's country | No |
 | Remotive, Remote OK, Jobicy, We Work Remotely, Working Nomads | Remote jobs worldwide | No |
-| JSearch (Google for Jobs) | LinkedIn, Indeed, Glassdoor, bdjobs, company career pages | Free RapidAPI key |
+| JSearch (Google for Jobs) | LinkedIn, Indeed, Glassdoor, bdjobs, company career pages (office jobs in the user's country + remote) | Free RapidAPI key |
 | ReliefWeb | UN / NGO / development jobs | Free approved appname |
 
 bdjobs.com and skill.jobs forbid automated access in their robots.txt, so they are not scraped directly. Their listings arrive through JSearch, because Google for Jobs indexes them.
